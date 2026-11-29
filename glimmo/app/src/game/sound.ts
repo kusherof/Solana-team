@@ -34,6 +34,10 @@ export const sfx = {
   level: () => [523, 659, 784, 1046].forEach((f, i) => tone(f, 0.22, "sine", i * 0.1, 0.14)),
   hatch: () => [392, 523, 659, 784, 1046, 1318].forEach((f, i) => tone(f, 0.25, "triangle", i * 0.07, 0.12)),
   error: () => tone(160, 0.25, "sawtooth", 0, 0.06),
+  catch: (combo: number) => tone(700 + Math.min(combo, 12) * 60, 0.09, "triangle", 0, 0.08),
+  tick: () => tone(420, 0.04, "square", 0, 0.03),
+  chest: () => [659, 784, 988, 1319, 1568].forEach((f, i) => tone(f, 0.18, "triangle", i * 0.07, 0.1)),
+  pat: () => tone(880 + Math.random() * 200, 0.07, "sine", 0, 0.08),
   coin: () => {
     tone(988, 0.08, "square", 0, 0.05);
     tone(1319, 0.2, "square", 0.08, 0.05);

@@ -1,0 +1,170 @@
+// Игровой слой поверх блокчейна: кристаллы, ежедневные задания, сундук дня,
+// гардероб аксессуаров, рекорды мини-игр и достижения.
+// Это косметика и азарт: хранится в браузере и не влияет на правила программы.
+
+export type Slot = "hat" | "face" | "neck";
+export type Accessory = { id: string; name: string; slot: Slot; price: number; icon: string };
+
+export const ACCESSORIES: Accessory[] = [
+  { id: "bow", name: "Бантик", slot: "hat", price: 15, icon: "🎀" },
+  { id: "flower", name: "Цветок", slot: "hat", price: 20, icon: "🌸" },
+  { id: "beanie", name: "Шапочка", slot: "hat", price: 30, icon: "🧢" },
+  { id: "tophat", name: "Цилиндр", slot: "hat", price: 45, icon: "🎩" },
+  { id: "crown", name: "Корона", slot: "hat", price: 80, icon: "👑" },
+  { id: "hearts", name: "Очки-сердечки", slot: "face", price: 25, icon: "💗" },
+  { id: "shades", name: "Тёмные очки", slot: "face", price: 35, icon: "🕶️" },
+  { id: "monocle", name: "Монокль", slot: "face", price: 40, icon: "🧐" },
+  { id: "scarf", name: "Шарф", slot: "neck", price: 20, icon: "🧣" },
+  { id: "bowtie", name: "Бабочка", slot: "neck", price: 25, icon: "🎗️" },
+  { id: "medal", name: "Медаль", slot: "neck", price: 60, icon: "🏅" },
+];
+export const accById = (id?: string) => ACCESSORIES.find((a) => a.id === id);
+export type Outfit = Partial<Record<Slot, string>>;
+
+export type QuestKind = "feed" | "play" | "starfall" | "starScore" | "cups" | "pat" | "food" | "catch";
+export type Quest = { id: string; kind: QuestKind; goal: number; reward: number; text: string; progress: number; claimed: boolean };
+
+const QUEST_POOL: Omit<Quest, "id" | "progress" | "claimed">[] = [
+  { kind: "feed", goal: 3, reward: 12, text: "Покормить питомцев 3 раза" },
+  { kind: "play", goal: 2, reward: 10, text: "Поиграть 2 раза" },
+  { kind: "starfall", goal: 2, reward: 14, text: "Сыграть в «Звездопад» 2 раза" },
+  { kind: "starScore", goal: 25, reward: 20, text: "Набрать 25 очков в «Звездопаде»" },
+  { kind: "cups", goal: 2, reward: 15, text: "Дважды угадать в «Где звёздочка?»" },
+  { kind: "pat", goal: 8, reward: 8, text: "Погладить питомца 8 раз" },
+  { kind: "food", goal: 1, reward: 6, text: "Забрать еду из кормушки" },
+  { kind: "catch", goal: 2, reward: 12, text: "Поймать 2 падающие звезды над сценой" },
+];
+
+export type Achievement = { id: string; name: string; text: string; icon: string };
+export const ACHIEVEMENTS: Achievement[] = [
+  { id: "first-game", name: "Первая игра", text: "Сыграть в мини-игру", icon: "🎮" },
+  { id: "star-30", name: "Ловкие лапки", text: "30 очков в «Звездопаде»", icon: "⭐" },
+  { id: "star-60", name: "Повелитель звёзд", text: "60 очков в «Звездопаде»", icon: "🌟" },
+  { id: "cups-3", name: "Зоркий глаз", text: "Угадать 3 раза подряд", icon: "👀" },
+  { id: "dress", name: "Модник", text: "Надеть первый аксессуар", icon: "👒" },
+  { id: "full-look", name: "Звезда подиума", text: "Надеть 3 аксессуара на одного питомца", icon: "💃" },
+  { id: "quests-3", name: "Трудяга", text: "Выполнить 3 задания", icon: "📜" },
+  { id: "rich", name: "Копилка", text: "Накопить 100 кристаллов", icon: "💎" },
+];
+
+export type Extras = {
+  crystals: number;
+  day: string;
+  quests: Quest[];
+  chestDay: string;
+  chestStreak: number;
+  owned: string[];
+  outfits: Record<string, Outfit>;
+  bestStarfall: number;
+  cupsStreak: number;
+  questsDone: number;
+  achievements: string[];
+};
+
+const today = () => new Date().toISOString().slice(0, 10);
+const yesterday = () => new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+
+function rollQuests(day: string): Quest[] {
+  // Три задания на день, выбор зависит от даты
+  let h = 0;
+  for (const c of day) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  const pool = [...QUEST_POOL];
+  const out: Quest[] = [];
+  while (out.length < 3) {
+    h = (h * 1103515245 + 12345) >>> 0;
+    const q = pool.splice(h % pool.length, 1)[0];
+    out.push({ ...q, id: `${day}-${q.kind}`, progress: 0, claimed: false });
+  }
+  return out;
+}
+
+const fresh = (): Extras => ({
+  crystals: 20,
+  day: today(),
+  quests: rollQuests(today()),
+  chestDay: "",
+  chestStreak: 0,
+  owned: [],
+  outfits: {},
+  bestStarfall: 0,
+  cupsStreak: 0,
+  questsDone: 0,
+  achievements: [],
+});
+
+export function loadExtras(key: string): Extras {
+  let e: Extras;
+  try {
+    e = { ...fresh(), ...JSON.parse(localStorage.getItem(key) || "null") };
+  } catch {
+    e = fresh();
+  }
+  if (e.day !== today()) e = { ...e, day: today(), quests: rollQuests(today()) };
+  return e;
+}
+
+export function saveExtras(key: string, e: Extras) {
+  try {
+    localStorage.setItem(key, JSON.stringify(e));
+  } catch {
+    /* пусто */
+  }
+}
+
+/** Засчитать событие для заданий. Возвращает новые данные и задания, которые только что выполнены. */
+export function track(e: Extras, kind: QuestKind, amount = 1): { e: Extras; done: Quest[] } {
+  const done: Quest[] = [];
+  const quests = e.quests.map((q) => {
+    if (q.kind !== kind || q.progress >= q.goal) return q;
+    const progress = kind === "starScore" ? Math.max(q.progress, amount) : Math.min(q.goal, q.progress + amount);
+    const n = { ...q, progress: Math.min(q.goal, progress) };
+    if (n.progress >= n.goal) done.push(n);
+    return n;
+  });
+  return { e: { ...e, quests }, done };
+}
+
+export const chestReady = (e: Extras) => e.chestDay !== today();
+/** Сундук дня: награда растёт с серией (как ежедневный вход в мобильных играх). */
+export function openChest(e: Extras): { e: Extras; reward: number } {
+  const streak = e.chestDay === yesterday() ? e.chestStreak + 1 : 1;
+  const reward = 10 + Math.min(streak, 7) * 5;
+  return { e: { ...e, chestDay: today(), chestStreak: streak, crystals: e.crystals + reward }, reward };
+}
+
+export function unlock(e: Extras, id: string): { e: Extras; got?: Achievement } {
+  if (e.achievements.includes(id)) return { e };
+  return { e: { ...e, achievements: [...e.achievements, id] }, got: ACHIEVEMENTS.find((a) => a.id === id) };
+}
+
+// ---------- Реплики питомца ----------
+type Mood = { satiety: number; mood: number; hatched: boolean; level: number; streak: number };
+const pick = <T,>(a: T[]) => a[Math.floor(Math.random() * a.length)];
+
+export function petSays(p: Mood, name: string): string {
+  if (!p.hatched) return pick(["…тук-тук…", "*шевелится в скорлупе*", "Скоро увидимся!"]);
+  if (p.satiety < 20) return pick(["Я голодный! 🍖", "Живот урчит…", "Покорми меня, пожалуйста!"]);
+  if (p.mood < 25) return pick(["Мне скучно…", "Давай поиграем? 🥺", "Хнык…"]);
+  if (p.streak >= 3) return pick([`Ты заходишь уже ${p.streak} дня подряд! 💞`, "Ты лучший хозяин!", "Обожаю наши дни вместе!"]);
+  return pick([
+    "Ещё! Ещё! 💜",
+    "Хи-хи, щекотно!",
+    `${name} любит тебя!`,
+    "Пойдём ловить звёзды? ⭐",
+    "Мне идёт эта шапочка?",
+    `Я уже ${p.level} уровня!`,
+    "Мур-р-р… то есть глим-м-м!",
+    "Блестю! ✨",
+  ]);
+}
+
+export type Wish = { kind: "feed" | "play" | "pat" | "dress"; text: string; until: number };
+export function rollWish(t: number): Wish {
+  const w = pick<Omit<Wish, "until">>([
+    { kind: "feed", text: "Хочу вкусняшку!" },
+    { kind: "play", text: "Поиграй со мной!" },
+    { kind: "pat", text: "Погладь меня 3 раза!" },
+    { kind: "dress", text: "Хочу обновку!" },
+  ]);
+  return { ...w, until: t + 60 };
+}

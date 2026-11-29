@@ -40,11 +40,30 @@ import {
   xpNeed,
 } from "./game/model";
 import { setSound, sfx, soundOn } from "./game/sound";
+import { Cups, Starfall } from "./components/MiniGames";
+import {
+  ACCESSORIES,
+  ACHIEVEMENTS,
+  Extras,
+  Outfit,
+  QuestKind,
+  Wish,
+  chestReady,
+  loadExtras,
+  openChest,
+  petSays,
+  rollWish,
+  saveExtras,
+  track,
+  unlock,
+} from "./game/extras";
 
 type Mode = "demo" | "chain";
 type LogItem = { id: number; text: string; sig?: string; ok: boolean; t: number };
 type Banner = { title: string; sub: string; key: number } | null;
 type Float = { id: number; text: string; cls: string };
+type Toast = { id: number; icon: string; title: string; sub: string };
+type Comet = { id: number; top: number; dir: 1 | -1 };
 
 /** Сборка «только демо» (для ссылки с телефона): devnet открывается полной версией сайта. */
 const DEMO_ONLY = import.meta.env.VITE_DEMO_ONLY === "1";
@@ -88,7 +107,13 @@ export default function App() {
   const [banner, setBanner] = useState<Banner>(null);
   const [floats, setFloats] = useState<Float[]>([]);
   const [board, setBoard] = useState<Pet[]>([]);
-  const [modal, setModal] = useState<null | "adopt" | "breed" | "rename" | "help">(null);
+  const [modal, setModal] = useState<null | "adopt" | "breed" | "rename" | "help" | "games" | "starfall" | "cups" | "wardrobe">(null);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const [say, setSay] = useState<{ text: string; key: number } | null>(null);
+  const [wish, setWish] = useState<(Wish & { pet: string; pats: number }) | null>(null);
+  const [comet, setComet] = useState<Comet | null>(null);
+  const wishRef = useRef(wish);
+  wishRef.current = wish;
   const [sound, setSoundState] = useState(soundOn());
   const particles = useRef<ParticlesHandle>(null);
   useTick(1000);
@@ -99,6 +124,49 @@ export default function App() {
     if (mode === "demo") return demo;
     return wallet ? new ChainBackend(wallet) : null;
   }, [mode, wallet, demo]);
+
+  // Игровой слой (кристаллы, задания, гардероб) — свой для режима и кошелька
+  const exKey = `glimmo-extras-${mode}-${mode === "chain" ? wallet?.publicKey.toBase58() ?? "none" : "demo"}`;
+  const [ex, setEx] = useState<Extras>(() => loadExtras(exKey));
+  const exRef = useRef(ex);
+  exRef.current = ex;
+  useEffect(() => setEx(loadExtras(exKey)), [exKey]);
+
+  const toast = (icon: string, title: string, sub: string) => {
+    const id = Date.now() + Math.random();
+    setToasts((t) => [...t, { id, icon, title, sub }].slice(-3));
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 3200);
+  };
+  const commit = (e: Extras) => {
+    // достижения, которые проверяются по состоянию
+    const checks: [string, boolean][] = [
+      ["rich", e.crystals >= 100],
+      ["quests-3", e.questsDone >= 3],
+      ["dress", Object.values(e.outfits).some((o) => Object.values(o).some(Boolean))],
+      ["full-look", Object.values(e.outfits).some((o) => Object.values(o).filter(Boolean).length >= 3)],
+    ];
+    for (const [id, ok] of checks) {
+      if (!ok) continue;
+      const r = unlock(e, id);
+      e = r.e;
+      if (r.got) setTimeout(() => toast(r.got!.icon, "Достижение!", r.got!.name), 400);
+    }
+    exRef.current = e;
+    setEx(e);
+    saveExtras(exKey, e);
+  };
+  const progress = (kind: QuestKind, amount = 1) => {
+    const r = track(exRef.current, kind, amount);
+    for (const q of r.done) toast("📜", "Задание выполнено", `${q.text} · заберите +${q.reward} 💎`);
+    commit(r.e);
+  };
+  const addCrystals = (n: number, why: string) => {
+    if (n <= 0) return;
+    commit({ ...exRef.current, crystals: exRef.current.crystals + n });
+    float(`+${n} 💎`, "f-gem", 150);
+    if (why) pushLog(`${why} · +${n} 💎`, true);
+  };
+  const outfitOf = (key: string): Outfit | undefined => ex.outfits[key];
 
   useEffect(() => {
     try {
@@ -221,6 +289,48 @@ export default function App() {
     return () => clearInterval(i);
   }, [pet?.key, pet?.hatched, (pet?.mood ?? 100) < 25]);
 
+  // Живая сцена: падающие звёзды, желания и реплики
+  const quiet = !modal && !!pet?.hatched;
+  useEffect(() => {
+    if (!quiet) return;
+    const i = setInterval(() => {
+      if (Math.random() < 0.55) setComet({ id: Date.now(), top: 10 + Math.random() * 40, dir: Math.random() < 0.5 ? 1 : -1 });
+    }, 7000);
+    return () => clearInterval(i);
+  }, [quiet]);
+  useEffect(() => {
+    if (!comet) return;
+    const t = setTimeout(() => setComet(null), 5600);
+    return () => clearTimeout(t);
+  }, [comet]);
+  useEffect(() => {
+    if (!quiet || !pet) return;
+    const i = setInterval(() => {
+      const r = Math.random();
+      if (r < 0.35) setWish((w) => (w && now() < w.until ? w : { ...rollWish(now()), pet: pet.key, pats: 0 }));
+      else if (r < 0.7) setSay({ text: petSays(pet, pet.name), key: Date.now() });
+    }, 11000);
+    return () => clearInterval(i);
+  }, [quiet, pet?.key]);
+  // Питомец здоровается, когда его выбирают
+  useEffect(() => {
+    if (!pet?.hatched) return;
+    const t = setTimeout(() => setSay({ text: petSays(pet, pet.name), key: Date.now() }), 700);
+    return () => clearTimeout(t);
+  }, [pet?.key]);
+  useEffect(() => {
+    if (!say) return;
+    const t = setTimeout(() => setSay(null), 2600);
+    return () => clearTimeout(t);
+  }, [say]);
+  const catchComet = () => {
+    setComet(null);
+    sfx.coin();
+    particles.current?.burst("stars");
+    addCrystals(3 + Math.floor(Math.random() * 4), "Поймана падающая звезда");
+    progress("catch");
+  };
+
   const t = now();
   const foodReady = state && params ? state.hasPlayer && (!state.lastFoodClaim || t - state.lastFoodClaim >= params.foodCooldown) : false;
   const foodLeft = state && params && state.lastFoodClaim ? Math.max(0, params.foodCooldown - (t - state.lastFoodClaim)) : 0;
@@ -233,6 +343,8 @@ export default function App() {
   const feed = (p: Pet, n: number) =>
     act(n > 1 ? "Пир" : "Покормить", () => backend!.feed(p, n), (r) => {
       sfx.feed();
+      progress("feed");
+      fulfil("feed", p.key);
       react("react-feed", "crumbs");
       const m = r.message?.match(/\+(\d+) сытости · \+(\d+) опыта/);
       if (m) {
@@ -240,17 +352,73 @@ export default function App() {
         float(`+${m[2]} XP`, "f-xp", 250);
       }
     });
-  const play = (p: Pet) =>
-    act("Играть", () => backend!.play(p), (r) => {
+  const play = (p: Pet, label = "Играть") =>
+    act(label, () => backend!.play(p), (r) => {
       sfx.play();
+      progress("play");
+      fulfil("play", p.key);
       react("react-play", "hearts");
       const m = r.message?.match(/\+(\d+) опыта/);
       if (m) float(`+${m[1]} XP`, "f-xp");
     });
   const pat = () => {
     if (!pet?.hatched) return;
-    sfx.click();
+    sfx.pat();
     react("react-pat", "hearts");
+    progress("pat");
+    setSay({ text: petSays(pet, pet.name), key: Date.now() });
+    if (wish && wish.kind === "pat" && wish.pet === pet.key) {
+      if (wish.pats + 1 >= 3) fulfil("pat", pet.key);
+      else setWish({ ...wish, pats: wish.pats + 1 });
+    }
+  };
+  // Желание питомца: выполнили вовремя — бонус
+  function fulfil(kind: Wish["kind"], key: string) {
+    const w = wishRef.current;
+    if (!w || w.kind !== kind || w.pet !== key || now() > w.until) return;
+    wishRef.current = null;
+    setWish(null);
+    addCrystals(8, "Желание исполнено");
+    toast("💝", "Желание исполнено!", "+8 💎");
+    particles.current?.burst("hearts");
+  }
+  const canPlay = !!pet && !!params && pet.hatched && pet.satiety >= MIN_SATIETY_TO_PLAY && playLeft <= 0;
+  // Итог мини-игры: кристаллы сразу, а опыт и настроение — обычной транзакцией play
+  const finishGame = (game: "starfall" | "cups", score: number, lost = false) => {
+    setModal(null);
+    if (!pet) return;
+    let e = exRef.current;
+    const got = (id: string) => {
+      const r = unlock(e, id);
+      e = r.e;
+      if (r.got) setTimeout(() => toast(r.got!.icon, "Достижение!", r.got!.name), 600);
+    };
+    got("first-game");
+    let reward = 0;
+    if (game === "starfall") {
+      reward = 2 + Math.floor(score / 2);
+      if (score >= 30) got("star-30");
+      if (score >= 60) got("star-60");
+      e = { ...e, bestStarfall: Math.max(e.bestStarfall, score) };
+      e = track(e, "starfall").e;
+      const r = track(e, "starScore", score);
+      e = r.e;
+      for (const q of r.done) toast("📜", "Задание выполнено", q.text);
+    } else {
+      reward = score * 6;
+      const streak = lost ? 0 : e.cupsStreak + score;
+      if (streak >= 3) got("cups-3");
+      e = { ...e, cupsStreak: streak };
+      if (score > 0) {
+        const r = track(e, "cups", score);
+        e = r.e;
+        for (const q of r.done) toast("📜", "Задание выполнено", q.text);
+      }
+    }
+    commit(e);
+    addCrystals(reward, game === "starfall" ? `Звездопад: ${score} очков` : `Где звёздочка: угадано ${score}`);
+    if (canPlay) play(pet, game === "starfall" ? "Звездопад" : "Где звёздочка");
+    else particles.current?.burst("stars");
   };
 
   return (
@@ -287,6 +455,9 @@ export default function App() {
               </span>
               <span className="chip chip-food" title="Еда FOOD (SPL-токен)">
                 🍖 {state.food}
+              </span>
+              <span className="chip chip-gem" title="Кристаллы: награды за мини-игры и задания">
+                💎 {ex.crystals}
               </span>
             </>
           )}
@@ -352,7 +523,7 @@ export default function App() {
                       setSelected(p.key);
                     }}
                   >
-                    <PetSvg dna={p.hatched ? p.dna : eggDna(p)} stage={s} satiety={p.satiety} mood={p.mood} form={p.form} eggProgress={Math.min(1, (t - p.bornAt) / Math.max(1, p.hatchAt - p.bornAt))} size={64} />
+                    <PetSvg dna={p.hatched ? p.dna : eggDna(p)} stage={s} satiety={p.satiety} mood={p.mood} form={p.form} outfit={outfitOf(p.key)} eggProgress={Math.min(1, (t - p.bornAt) / Math.max(1, p.hatchAt - p.bornAt))} size={64} />
                     <div className="pet-card-info">
                       <b>{p.name}</b>
                       <span className="muted">
@@ -396,6 +567,11 @@ export default function App() {
                     {pet.name} {pet.hatched && <span className="pencil">✎</span>}
                   </button>
                   <div className="badges">
+                    {pet.hatched && (
+                      <button className="badge badge-btn" onClick={() => setModal("wardrobe")}>
+                        👗 Гардероб
+                      </button>
+                    )}
                     <span className={`badge stage-${stage}`}>{STAGE_NAMES[stage]}</span>
                     {pet.hatched && <span className="badge">ур. {pet.level}</span>}
                     <span className="badge">пок. {pet.generation}</span>
@@ -414,9 +590,19 @@ export default function App() {
                     </div>
                   )}
                   <button className={`pet-holder ${!pet.hatched ? "is-egg" : ""}`} onClick={pat} disabled={!pet.hatched} aria-label={pet.hatched ? `Погладить ${pet.name}` : "Яйцо"}>
-                    <PetSvg dna={pet.hatched ? pet.dna : eggDna(pet)} stage={stage} satiety={pet.satiety} mood={pet.mood} form={pet.form} eggProgress={eggProgress} size={330} />
+                    <PetSvg dna={pet.hatched ? pet.dna : eggDna(pet)} stage={stage} satiety={pet.satiety} mood={pet.mood} form={pet.form} outfit={outfitOf(pet.key)} eggProgress={eggProgress} size={330} />
                   </button>
                   {pet.hatched && <div className="pat-hint">нажмите, чтобы погладить</div>}
+                  {say && (
+                    <div className="say" key={say.key}>
+                      {say.text}
+                    </div>
+                  )}
+                  {comet && (
+                    <button className={`comet ${comet.dir < 0 ? "rtl" : ""}`} key={comet.id} style={{ top: `${comet.top}%` }} onClick={catchComet} aria-label="Поймать падающую звезду">
+                      🌠
+                    </button>
+                  )}
                   <Particles ref={particles} />
                   <div className="floats" aria-hidden>
                     {floats.map((f) => (
@@ -425,7 +611,15 @@ export default function App() {
                       </span>
                     ))}
                   </div>
-                  <div className="mood-bubble">{moodWord(pet)}</div>
+                  <div className={`mood-bubble ${wish && wish.pet === pet.key && t < wish.until ? "wish" : ""}`}>
+                    {wish && wish.pet === pet.key && t < wish.until ? (
+                      <>
+                        💭 {wish.text} <small>{wish.until - t} с</small>
+                      </>
+                    ) : (
+                      moodWord(pet)
+                    )}
+                  </div>
                   {banner && (
                     <div className="banner-slot" role="status">
                       <div className="banner" key={banner.key}>
@@ -459,8 +653,8 @@ export default function App() {
                       <button className="btn btn-feed" disabled={!!busy || state.food < 1 || pet.satiety >= 100} onClick={() => feed(pet, 3)} title="Съест столько, сколько влезет (до 3)">
                         🍱 Пир <small>до 3 FOOD</small>
                       </button>
-                      <button className="btn btn-play" disabled={!!busy || pet.satiety < MIN_SATIETY_TO_PLAY || playLeft > 0} onClick={() => play(pet)}>
-                        ✨ Играть {playLeft > 0 && <small>{fmtDuration(playLeft)}</small>}
+                      <button className="btn btn-play" disabled={!!busy} onClick={() => setModal("games")}>
+                        🎮 Играть {playLeft > 0 ? <small>опыт через {fmtDuration(playLeft)}</small> : <small>мини-игры</small>}
                       </button>
                       <button className="btn btn-breed" disabled={!!busy || adults.length < 2} onClick={() => setModal("breed")} title={adults.length < 2 ? "Нужны два взрослых питомца" : ""}>
                         🧬 Скрестить
@@ -503,14 +697,33 @@ export default function App() {
                 Раз в {fmtDuration(params.foodCooldown)} — {params.foodPerClaim} FOOD (SPL-токен, mint принадлежит программе).
                 {!state.hasPlayer && " Откроется после покупки первого яйца."}
               </p>
-              <button className="btn btn-food" disabled={!foodReady || !!busy} onClick={() => act("Кормушка", () => backend!.claimFood(), () => { sfx.coin(); float(`+${params.foodPerClaim} 🍖`, "f-food"); })}>
+              <button className="btn btn-food" disabled={!foodReady || !!busy} onClick={() => act("Кормушка", () => backend!.claimFood(), () => { sfx.coin(); float(`+${params.foodPerClaim} 🍖`, "f-food"); progress("food"); })}>
                 {!state.hasPlayer ? "Сначала яйцо" : foodReady ? `Забрать ${params.foodPerClaim} 🍖` : `через ${fmtDuration(foodLeft)}`}
               </button>
             </div>
 
+            <QuestsPanel
+              ex={ex}
+              onClaim={(id) => {
+                const q = ex.quests.find((x) => x.id === id);
+                if (!q || q.claimed || q.progress < q.goal) return;
+                sfx.coin();
+                commit({ ...ex, crystals: ex.crystals + q.reward, questsDone: ex.questsDone + 1, quests: ex.quests.map((x) => (x.id === id ? { ...x, claimed: true } : x)) });
+                pushLog(`Задание «${q.text}» · +${q.reward} 💎`, true);
+              }}
+              onChest={() => {
+                const r = openChest(ex);
+                sfx.chest();
+                particles.current?.burst("confetti");
+                commit(r.e);
+                toast("🎁", "Сундук дня", `+${r.reward} 💎 · серия ${r.e.chestStreak}`);
+                pushLog(`Сундук дня · +${r.reward} 💎`, true);
+              }}
+            />
+
             {pet && <DnaPanel pet={pet} />}
 
-            <Leaderboard board={board} mine={new Set(pets.map((p) => p.key))} onPick={setSelected} />
+            <Leaderboard board={board} mine={new Set(pets.map((p) => p.key))} outfits={ex.outfits} onPick={setSelected} />
 
             <div className="panel log">
               <h2>Журнал транзакций</h2>
@@ -588,6 +801,77 @@ export default function App() {
         />
       )}
       {modal === "help" && <HelpModal onClose={() => setModal(null)} />}
+      {modal === "games" && pet && (
+        <Modal onClose={() => setModal(null)} wide label="Мини-игры">
+          <h2>🎮 Во что поиграем?</h2>
+          <p className="muted">
+            За игру — кристаллы 💎{canPlay ? ", а питомец получит опыт и настроение (одна транзакция play)." : `. Опыт и настроение: ${pet.satiety < MIN_SATIETY_TO_PLAY ? "сначала покормите питомца" : `через ${fmtDuration(playLeft)}`}.`}
+          </p>
+          <div className="game-pick">
+            <button className="game-card gc-star" onClick={() => setModal("starfall")}>
+              <span className="gc-icon">🌠</span>
+              <b>Звездопад</b>
+              <span>Лови звёзды, уворачивайся от молний. Рекорд: {ex.bestStarfall}</span>
+            </button>
+            <button className="game-card gc-cups" onClick={() => setModal("cups")}>
+              <span className="gc-icon">🥤</span>
+              <b>Где звёздочка?</b>
+              <span>Следи за стаканчиком. Три раунда, каждый быстрее</span>
+            </button>
+            <button className="game-card gc-quick" disabled={!canPlay || !!busy} onClick={() => { setModal(null); play(pet); }}>
+              <span className="gc-icon">✨</span>
+              <b>Просто поиграть</b>
+              <span>{canPlay ? "Быстро, без мини-игры" : "Сейчас недоступно"}</span>
+            </button>
+          </div>
+        </Modal>
+      )}
+      {modal === "starfall" && pet && params && (
+        <Modal onClose={() => setModal(null)} wide label="Звездопад">
+          <Starfall pet={{ dna: pet.dna, stage: stageOf(pet, params), form: pet.form, outfit: outfitOf(pet.key) }} best={ex.bestStarfall} onDone={(sc) => finishGame("starfall", sc)} />
+        </Modal>
+      )}
+      {modal === "cups" && pet && (
+        <Modal onClose={() => setModal(null)} wide label="Где звёздочка">
+          <Cups onDone={(w, lost) => finishGame("cups", w, lost)} />
+        </Modal>
+      )}
+      {modal === "wardrobe" && pet && params && (
+        <Wardrobe
+          pet={pet}
+          stage={stageOf(pet, params)}
+          ex={ex}
+          onClose={() => setModal(null)}
+          onBuy={(id) => {
+            const a = ACCESSORIES.find((x) => x.id === id)!;
+            if (ex.crystals < a.price || ex.owned.includes(id)) return;
+            sfx.coin();
+            const outfit = { ...(ex.outfits[pet.key] ?? {}), [a.slot]: id };
+            commit({ ...ex, crystals: ex.crystals - a.price, owned: [...ex.owned, id], outfits: { ...ex.outfits, [pet.key]: outfit } });
+            pushLog(`Куплено: ${a.name} · −${a.price} 💎`, true);
+            fulfil("dress", pet.key);
+          }}
+          onWear={(id) => {
+            const a = ACCESSORIES.find((x) => x.id === id)!;
+            const cur = ex.outfits[pet.key] ?? {};
+            const outfit = { ...cur, [a.slot]: cur[a.slot] === id ? undefined : id };
+            sfx.click();
+            commit({ ...ex, outfits: { ...ex.outfits, [pet.key]: outfit } });
+            if (outfit[a.slot]) fulfil("dress", pet.key);
+          }}
+        />
+      )}
+      <div className="toasts" aria-live="polite">
+        {toasts.map((x) => (
+          <div key={x.id} className="toast">
+            <span className="toast-icon">{x.icon}</span>
+            <div>
+              <b>{x.title}</b>
+              <span>{x.sub}</span>
+            </div>
+          </div>
+        ))}
+      </div>
       <footer className="foot">
         {mode === "chain" && params ? (
           <>
@@ -705,7 +989,7 @@ function DnaPanel({ pet }: { pet: Pet }) {
   );
 }
 
-function Leaderboard({ board, mine, onPick }: { board: Pet[]; mine: Set<string>; onPick: (key: string) => void }) {
+function Leaderboard({ board, mine, outfits, onPick }: { board: Pet[]; mine: Set<string>; outfits: Record<string, Outfit>; onPick: (key: string) => void }) {
   const top = [...board].filter((p) => p.hatched).sort((a, b) => powerScore(b) - powerScore(a)).slice(0, 8);
   if (top.length === 0) return null;
   return (
@@ -718,7 +1002,7 @@ function Leaderboard({ board, mine, onPick }: { board: Pet[]; mine: Set<string>;
             <li key={p.key} className={me ? "me" : ""}>
               <button onClick={() => me && onPick(p.key)} tabIndex={me ? 0 : -1}>
                 <span className="place">{i + 1}</span>
-                <PetSvg dna={p.dna} stage={3} satiety={80} mood={80} form={p.form} size={34} />
+                <PetSvg dna={p.dna} stage={3} satiety={80} mood={80} form={p.form} outfit={me ? outfits[p.key] : undefined} size={34} />
                 <span className="b-name">
                   {p.name}
                   {me && <span className="muted small"> · ваш</span>}
@@ -909,10 +1193,113 @@ function HelpModal({ onClose }: { onClose: () => void }) {
         <li>
           <b>Рейтинг</b> считает редкость генов, уровень, привязанность и поколение.
         </li>
+        <li>
+          <b>Мини-игры и кристаллы 💎.</b> «Звездопад» и «Где звёздочка?» дают кристаллы, а питомец получает опыт. Ещё кристаллы приносят задания дня, сундук дня и падающие звёзды над сценой — ловите их нажатием.
+        </li>
+        <li>
+          <b>Гардероб.</b> За кристаллы покупаются шапки, очки и украшения. Питомец иногда чего-то хочет 💭 — исполните желание вовремя и получите бонус.
+        </li>
       </ol>
       <div className="modal-actions">
         <button className="btn" onClick={onClose} autoFocus>
           Понятно
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+function QuestsPanel({ ex, onClaim, onChest }: { ex: Extras; onClaim: (id: string) => void; onChest: () => void }) {
+  const ready = chestReady(ex);
+  return (
+    <div className="panel quests">
+      <h2>Задания дня</h2>
+      <button className={`chest ${ready ? "ready" : ""}`} disabled={!ready} onClick={onChest}>
+        <span className="chest-icon">{ready ? "🎁" : "📦"}</span>
+        <span>
+          <b>{ready ? "Сундук дня ждёт!" : "Сундук открыт"}</b>
+          <small>{ready ? "Чем дольше серия, тем больше кристаллов" : `серия ${ex.chestStreak} · завтра будет новый`}</small>
+        </span>
+      </button>
+      <ul>
+        {ex.quests.map((q) => {
+          const done = q.progress >= q.goal;
+          return (
+            <li key={q.id} className={q.claimed ? "claimed" : done ? "done" : ""}>
+              <div className="q-text">
+                <span>{q.text}</span>
+                <div className="q-bar">
+                  <i style={{ width: `${(q.progress / q.goal) * 100}%` }} />
+                </div>
+              </div>
+              {q.claimed ? (
+                <span className="q-ok">✔</span>
+              ) : (
+                <button className="q-claim" disabled={!done} onClick={() => onClaim(q.id)}>
+                  {done ? "Забрать" : `${q.progress}/${q.goal}`} <small>+{q.reward}💎</small>
+                </button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      <div className="achv" aria-label="Достижения">
+        {ACHIEVEMENTS.map((a) => (
+          <span key={a.id} className={ex.achievements.includes(a.id) ? "on" : ""} title={`${a.name}: ${a.text}`}>
+            {a.icon}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function Wardrobe({ pet, stage, ex, onClose, onBuy, onWear }: { pet: Pet; stage: number; ex: Extras; onClose: () => void; onBuy: (id: string) => void; onWear: (id: string) => void }) {
+  const outfit = ex.outfits[pet.key] ?? {};
+  const slots: [string, string][] = [
+    ["hat", "На голову"],
+    ["face", "На глаза"],
+    ["neck", "На шею"],
+  ];
+  return (
+    <Modal onClose={onClose} wide label="Гардероб">
+      <h2>👗 Гардероб · {pet.name}</h2>
+      <div className="wardrobe">
+        <div className="wr-preview">
+          <PetSvg dna={pet.dna} stage={stage} satiety={pet.satiety} mood={Math.max(pet.mood, 70)} form={pet.form} outfit={outfit} size={170} />
+          <span className="chip chip-gem">💎 {ex.crystals}</span>
+        </div>
+        <div className="wr-list">
+          {slots.map(([slot, title]) => (
+            <div key={slot}>
+              <h3>{title}</h3>
+              <div className="wr-items">
+                {ACCESSORIES.filter((a) => a.slot === slot).map((a) => {
+                  const own = ex.owned.includes(a.id);
+                  const on = outfit[a.slot] === a.id;
+                  return (
+                    <button
+                      key={a.id}
+                      className={`wr-item ${on ? "on" : ""} ${own ? "own" : ""}`}
+                      disabled={!own && ex.crystals < a.price}
+                      onClick={() => (own ? onWear(a.id) : onBuy(a.id))}
+                      title={a.name}
+                    >
+                      <span className="wr-icon">{a.icon}</span>
+                      <span className="wr-name">{a.name}</span>
+                      <small>{on ? "надето" : own ? "надеть" : `${a.price} 💎`}</small>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+      <p className="muted small">Купленный аксессуар можно надевать на любого питомца. Кристаллы дают мини-игры, задания, сундук дня и падающие звёзды.</p>
+      <div className="modal-actions">
+        <button className="btn" onClick={onClose}>
+          Готово
         </button>
       </div>
     </Modal>

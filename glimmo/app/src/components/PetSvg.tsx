@@ -3,6 +3,7 @@
 // размер и детали — из стадии, выражение лица — из сытости и настроения.
 import { useId } from "react";
 import { Traits, traits } from "../game/model";
+import { Outfit } from "../game/extras";
 
 const BODIES = [
   // Капля
@@ -27,6 +28,7 @@ export type PetLook = {
   mood?: number;
   eggProgress?: number; // 0..1 для яйца
   form?: number; // облик взрослого: 1 сияющий, 2 обычный, 3 ворчливый
+  outfit?: Outfit; // аксессуары
 };
 
 function hsl(h: number, s: number, l: number, a = 1) {
@@ -110,7 +112,7 @@ function Eyes({ t, cx, y, sleepy, sad, uid }: { t: Traits; cx: number; y: number
   );
 }
 
-export default function PetSvg({ dna, stage, satiety = 80, mood = 80, eggProgress = 0, form = 0, size = 220 }: PetLook & { size?: number }) {
+export default function PetSvg({ dna, stage, satiety = 80, mood = 80, eggProgress = 0, form = 0, outfit, size = 220 }: PetLook & { size?: number }) {
   const uid = useId().replace(/:/g, "");
   const t = traits(dna);
   const body = BODIES[t.body];
@@ -271,6 +273,7 @@ export default function PetSvg({ dna, stage, satiety = 80, mood = 80, eggProgres
               <path d={`M90 ${mouthY} Q100 ${mouthY + 5} 110 ${mouthY}`} stroke="#120a2a" strokeWidth="4" fill="none" strokeLinecap="round" />
             )}
             {sad && <path d={`M${t.eyes === 3 ? 118 : 128} ${eyeY + 10} q4 8 0 12 q-4 -4 0 -12 Z`} fill="#7ad7ff" className="tear" />}
+            {outfit && <Wear outfit={outfit} top={top} eyeY={eyeY} cyclops={t.eyes === 3} />}
           </g>
         </g>
       </g>
@@ -282,5 +285,100 @@ export default function PetSvg({ dna, stage, satiety = 80, mood = 80, eggProgres
         </g>
       )}
     </svg>
+  );
+}
+
+/** Аксессуары поверх питомца: шапка, очки и что-то на шею. */
+function Wear({ outfit, top, eyeY, cyclops }: { outfit: Outfit; top: number; eyeY: number; cyclops: boolean }) {
+  const ink = "#120a2a";
+  const heart = (x: number, y: number, r: number) =>
+    `M${x} ${y + r * 0.9} C${x - r * 1.6} ${y - r * 0.2} ${x - r * 0.8} ${y - r * 1.3} ${x} ${y - r * 0.4} C${x + r * 0.8} ${y - r * 1.3} ${x + r * 1.6} ${y - r * 0.2} ${x} ${y + r * 0.9} Z`;
+  const eyesX = cyclops ? [100] : [79, 121];
+  const ny = eyeY + 46;
+  return (
+    <g className="wear">
+      {outfit.neck === "scarf" && (
+        <g>
+          <rect x="56" y={ny - 6} width="88" height="13" rx="6.5" fill="#ff5c7a" />
+          <path d={`M60 ${ny} h80`} stroke="#ffd1dc" strokeWidth="3" strokeDasharray="6 7" />
+          <path d={`M122 ${ny + 4} l10 26 l-12 2 l-6 -24 Z`} fill="#ff5c7a" />
+          <path d={`M124 ${ny + 22} l10 -2`} stroke="#ffd1dc" strokeWidth="3" />
+        </g>
+      )}
+      {outfit.neck === "bowtie" && (
+        <g>
+          <path d={`M100 ${ny} L82 ${ny - 10} L82 ${ny + 10} Z M100 ${ny} L118 ${ny - 10} L118 ${ny + 10} Z`} fill="#5ef2ff" stroke={ink} strokeWidth="2" strokeLinejoin="round" />
+          <circle cx="100" cy={ny} r="4.5" fill="#2fc6d8" stroke={ink} strokeWidth="2" />
+        </g>
+      )}
+      {outfit.neck === "medal" && (
+        <g>
+          <path d={`M88 ${ny - 10} L100 ${ny + 6} L112 ${ny - 10}`} stroke="#5e8bff" strokeWidth="6" fill="none" />
+          <circle cx="100" cy={ny + 12} r="9" fill="#ffd23f" stroke="#b8860b" strokeWidth="2" />
+          <path d={`M100 ${ny + 7} l1.6 3.4 3.6 .4 -2.7 2.4 .8 3.6 -3.3 -1.9 -3.3 1.9 .8 -3.6 -2.7 -2.4 3.6 -.4 Z`} fill="#fff6c2" />
+        </g>
+      )}
+      {outfit.face === "hearts" && (
+        <g>
+          {eyesX.map((x) => (
+            <path key={x} d={heart(x, eyeY, cyclops ? 17 : 13)} fill="#ff5ca8" opacity="0.72" stroke="#ff2f8e" strokeWidth="2" />
+          ))}
+          {!cyclops && <path d={`M92 ${eyeY - 4} Q100 ${eyeY - 9} 108 ${eyeY - 4}`} stroke="#ff2f8e" strokeWidth="2.5" fill="none" />}
+        </g>
+      )}
+      {outfit.face === "shades" && (
+        <g>
+          {eyesX.map((x) => (
+            <g key={x}>
+              <rect x={x - (cyclops ? 22 : 15)} y={eyeY - 11} width={cyclops ? 44 : 30} height="20" rx="8" fill="#1a1238" stroke={ink} strokeWidth="2" />
+              <path d={`M${x - 9} ${eyeY - 5} l8 0`} stroke="white" strokeWidth="3" strokeLinecap="round" opacity="0.6" />
+            </g>
+          ))}
+          {!cyclops && <path d={`M94 ${eyeY - 3} h12`} stroke={ink} strokeWidth="3" />}
+        </g>
+      )}
+      {outfit.face === "monocle" && (
+        <g>
+          <circle cx={cyclops ? 100 : 121} cy={eyeY} r={cyclops ? 22 : 16} fill="rgba(200,240,255,0.25)" stroke="#ffd23f" strokeWidth="3" />
+          <path d={`M${cyclops ? 120 : 135} ${eyeY + 8} Q144 ${eyeY + 30} 136 ${eyeY + 46}`} stroke="#ffd23f" strokeWidth="1.5" fill="none" />
+        </g>
+      )}
+      {outfit.hat === "bow" && (
+        <g transform={`translate(124 ${top + 14}) rotate(18)`}>
+          <path d="M0 0 L-18 -11 L-18 11 Z M0 0 L18 -11 L18 11 Z" fill="#ff6ad5" stroke={ink} strokeWidth="2" strokeLinejoin="round" />
+          <circle r="5" fill="#ff3fb4" stroke={ink} strokeWidth="2" />
+        </g>
+      )}
+      {outfit.hat === "flower" && (
+        <g transform={`translate(76 ${top + 16})`}>
+          {[0, 72, 144, 216, 288].map((a) => (
+            <ellipse key={a} cx="0" cy="-9" rx="6" ry="9" fill="#ffd1f0" stroke="#ff8ad0" strokeWidth="1.5" transform={`rotate(${a})`} />
+          ))}
+          <circle r="5.5" fill="#ffe14a" />
+        </g>
+      )}
+      {outfit.hat === "beanie" && (
+        <g>
+          <path d={`M66 ${top + 22} C66 ${top - 18} 134 ${top - 18} 134 ${top + 22} Z`} fill="#7a5cff" stroke={ink} strokeWidth="2" />
+          <rect x="62" y={top + 14} width="76" height="12" rx="6" fill="#5ef2ff" stroke={ink} strokeWidth="2" />
+          <circle cx="100" cy={top - 12} r="8" fill="#ff6ad5" stroke={ink} strokeWidth="2" />
+        </g>
+      )}
+      {outfit.hat === "tophat" && (
+        <g>
+          <rect x="80" y={top - 30} width="40" height="38" rx="3" fill="#1d1640" stroke={ink} strokeWidth="2" />
+          <rect x="80" y={top - 2} width="40" height="7" fill="#ff5c7a" />
+          <rect x="66" y={top + 6} width="68" height="8" rx="4" fill="#1d1640" stroke={ink} strokeWidth="2" />
+        </g>
+      )}
+      {outfit.hat === "crown" && (
+        <g filter="drop-shadow(0 0 4px rgba(255,210,63,0.8))">
+          <path d={`M74 ${top + 14} L76 ${top - 16} L88 ${top} L100 ${top - 24} L112 ${top} L124 ${top - 16} L126 ${top + 14} Z`} fill="#ffd23f" stroke="#b8860b" strokeWidth="2" strokeLinejoin="round" />
+          <circle cx="100" cy={top + 4} r="4" fill="#ff3f7a" />
+          <circle cx="85" cy={top + 7} r="3" fill="#5ef2ff" />
+          <circle cx="115" cy={top + 7} r="3" fill="#7aff9d" />
+        </g>
+      )}
+    </g>
   );
 }
