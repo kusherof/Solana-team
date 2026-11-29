@@ -62,15 +62,18 @@ if [ "$MODE" != same ]; then
   RENT="$(solana rent "$((LEN + 45))" --lamports | grep -oP '\d+')"
   [ "$MODE" = new ] && NEED=$(( 2 * RENT + 300000000 )) || NEED=$(( RENT + 300000000 ))
   bal() { solana balance "$ME" --lamports | grep -oP '^\d+'; }
-  for i in $(seq 1 40); do
+  note "Деплоеру нужно $((NEED / 1000000)) mSOL devnet. Адрес для пополнения: $ME"
+  # Кран devnet часто не даёт SOL серверам GitHub, поэтому ещё и ждём перевода (faucet.solana.com или Phantom) до 50 минут
+  for i in $(seq 1 100); do
     B="$(bal)"
     [ "$B" -ge "$NEED" ] && break
-    for amt in 5 2 1; do solana airdrop "$amt" "$ME" >/dev/null 2>&1 && break; done || true
-    sleep 15
+    if [ "$i" -le 6 ]; then for amt in 5 2 1; do solana airdrop "$amt" "$ME" >/dev/null 2>&1 && break; done || true; fi
+    [ $((i % 10)) -eq 1 ] && echo "Жду devnet SOL на $ME: есть $((B / 1000000)) из $((NEED / 1000000)) mSOL"
+    sleep 30
   done
   B="$(bal)"
   if [ "$B" -lt "$NEED" ]; then
-    note "Не хватило devnet SOL: на $ME сейчас $((B / 1000000)) mSOL, нужно $((NEED / 1000000)) mSOL. Кран devnet ограничивает выдачу, перезапуск через несколько часов доберёт остальное (ключ сохраняется в кэше)."
+    note "Не хватило devnet SOL: на $ME сейчас $((B / 1000000)) mSOL, нужно $((NEED / 1000000)) mSOL. Кран devnet ограничивает выдачу, пополните адрес на faucet.solana.com и перезапустите workflow (ключ сохраняется в кэше)."
     exit 1
   fi
   if [ "$MODE" = new ]; then
