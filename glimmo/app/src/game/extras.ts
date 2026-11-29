@@ -21,7 +21,7 @@ export const ACCESSORIES: Accessory[] = [
 export const accById = (id?: string) => ACCESSORIES.find((a) => a.id === id);
 export type Outfit = Partial<Record<Slot, string>>;
 
-export type QuestKind = "feed" | "play" | "starfall" | "starScore" | "cups" | "pat" | "food" | "catch";
+export type QuestKind = "feed" | "play" | "starfall" | "starScore" | "cups" | "pat" | "food" | "catch" | "duel" | "duelWin";
 export type Quest = { id: string; kind: QuestKind; goal: number; reward: number; text: string; progress: number; claimed: boolean };
 
 const QUEST_POOL: Omit<Quest, "id" | "progress" | "claimed">[] = [
@@ -33,6 +33,8 @@ const QUEST_POOL: Omit<Quest, "id" | "progress" | "claimed">[] = [
   { kind: "pat", goal: 8, reward: 8, text: "Погладить питомца 8 раз" },
   { kind: "food", goal: 1, reward: 6, text: "Забрать еду из кормушки" },
   { kind: "catch", goal: 2, reward: 12, text: "Поймать 2 падающие звезды над сценой" },
+  { kind: "duel", goal: 2, reward: 14, text: "Провести 2 дуэли на арене" },
+  { kind: "duelWin", goal: 1, reward: 16, text: "Победить на арене" },
 ];
 
 export type Achievement = { id: string; name: string; text: string; icon: string };
@@ -45,6 +47,10 @@ export const ACHIEVEMENTS: Achievement[] = [
   { id: "full-look", name: "Звезда подиума", text: "Надеть 3 аксессуара на одного питомца", icon: "💃" },
   { id: "quests-3", name: "Трудяга", text: "Выполнить 3 задания", icon: "📜" },
   { id: "rich", name: "Копилка", text: "Накопить 100 кристаллов", icon: "💎" },
+  { id: "first-win", name: "Первая кровь", text: "Победить на арене", icon: "⚔️" },
+  { id: "champ", name: "Гроза чемпионов", text: "Победить «Чемпиона»", icon: "👑" },
+  { id: "wins-10", name: "Гладиатор", text: "10 побед на арене", icon: "🏆" },
+  { id: "rating-1100", name: "Восходящая звезда", text: "Рейтинг арены 1100", icon: "📈" },
 ];
 
 export type Extras = {
@@ -59,6 +65,9 @@ export type Extras = {
   cupsStreak: number;
   questsDone: number;
   achievements: string[];
+  rating: number;
+  wins: number;
+  losses: number;
 };
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -90,6 +99,9 @@ const fresh = (): Extras => ({
   cupsStreak: 0,
   questsDone: 0,
   achievements: [],
+  rating: 1000,
+  wins: 0,
+  losses: 0,
 });
 
 export function loadExtras(key: string): Extras {

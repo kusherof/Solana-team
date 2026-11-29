@@ -37,6 +37,12 @@ export const sfx = {
   catch: (combo: number) => tone(700 + Math.min(combo, 12) * 60, 0.09, "triangle", 0, 0.08),
   tick: () => tone(420, 0.04, "square", 0, 0.03),
   chest: () => [659, 784, 988, 1319, 1568].forEach((f, i) => tone(f, 0.18, "triangle", i * 0.07, 0.1)),
+  whoosh: () => tone(300, 0.12, "sawtooth", 0, 0.04),
+  hit: () => tone(140, 0.12, "square", 0, 0.08),
+  shield: () => tone(520, 0.18, "sine", 0, 0.07),
+  magic: () => [880, 1175, 1568].forEach((f, i) => tone(f, 0.12, "sine", i * 0.05, 0.07)),
+  win: () => [523, 659, 784, 1046, 1318].forEach((f, i) => tone(f, 0.24, "triangle", i * 0.09, 0.12)),
+  lose: () => [392, 330, 262].forEach((f, i) => tone(f, 0.3, "triangle", i * 0.14, 0.1)),
   pat: () => tone(880 + Math.random() * 200, 0.07, "sine", 0, 0.08),
   coin: () => {
     tone(988, 0.08, "square", 0, 0.05);

@@ -18,12 +18,14 @@
     "bn.js": "5.2.2",
     "buffer": "6.0.3",
     "react": "18.3.1",
-    "react-dom": "18.3.1"
+    "react-dom": "18.3.1",
+    "three": "^0.170.0"
   },
   "devDependencies": {
     "@types/bn.js": "5.1.6",
     "@types/react": "18.3.23",
     "@types/react-dom": "18.3.7",
+    "@types/three": "^0.170.0",
     "@vitejs/plugin-react": "4.5.2",
     "typescript": "5.8.3",
     "vite": "6.3.5"

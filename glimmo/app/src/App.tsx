@@ -41,6 +41,7 @@ import {
 } from "./game/model";
 import { setSound, sfx, soundOn } from "./game/sound";
 import { Cups, Starfall } from "./components/MiniGames";
+import Arena, { DuelOutcome } from "./components/Arena";
 import {
   ACCESSORIES,
   ACHIEVEMENTS,
@@ -131,6 +132,7 @@ export default function App() {
   const wishRef = useRef(wish);
   wishRef.current = wish;
   const [sound, setSoundState] = useState(soundOn());
+  const [arenaBusy, setArenaBusy] = useState(false);
   const particles = useRef<ParticlesHandle>(null);
   useTick(1000);
 
@@ -157,6 +159,9 @@ export default function App() {
     // достижения, которые проверяются по состоянию
     const checks: [string, boolean][] = [
       ["rich", e.crystals >= 100],
+      ["first-win", e.wins >= 1],
+      ["wins-10", e.wins >= 10],
+      ["rating-1100", e.rating >= 1100],
       ["quests-3", e.questsDone >= 3],
       ["dress", Object.values(e.outfits).some((o) => Object.values(o).some(Boolean))],
       ["full-look", Object.values(e.outfits).some((o) => Object.values(o).filter(Boolean).length >= 3)],
@@ -479,8 +484,27 @@ export default function App() {
     else particles.current?.burst("stars");
   };
 
+  // Итог дуэли: рейтинг, кристаллы, задания и достижения
+  const finishDuel = (o: DuelOutcome) => {
+    let e = exRef.current;
+    e = { ...e, rating: o.rating, wins: e.wins + (o.result === 0 ? 1 : 0), losses: e.losses + (o.result === 1 ? 1 : 0) };
+    if (o.result === 0 && o.bot === 2) {
+      const r = unlock(e, "champ");
+      e = r.e;
+      if (r.got) setTimeout(() => toast(r.got!.icon, "Достижение!", r.got!.name), 600);
+    }
+    for (const k of o.result === 0 ? (["duel", "duelWin"] as const) : (["duel"] as const)) {
+      const r = track(e, k);
+      e = r.e;
+      for (const q of r.done) toast("📜", "Задание выполнено", `${q.text} · заберите +${q.reward} 💎`);
+    }
+    e = { ...e, crystals: e.crystals + o.reward };
+    commit(e);
+    pushLog(`Арена: ${o.result === 0 ? "победа" : o.result === 1 ? "поражение" : "ничья"} против ${o.foe} · +${o.reward} 💎`, o.result !== 1);
+  };
+
   return (
-    <div className={`app mode-${mode}`}>
+    <div className={`app mode-${mode} ${arenaBusy && view === "arena" ? "in-battle" : ""}`}>
       <div className="bg-orbs" aria-hidden>
         <i />
         <i />
@@ -664,7 +688,7 @@ export default function App() {
         />
       )}
       {view !== "title" && state && params && view === "arena" && (
-        <ArenaGate pets={pets} params={params} outfits={ex.outfits} />
+        <Arena pets={pets} params={params} outfits={ex.outfits} board={board} rating={ex.rating} wins={ex.wins} losses={ex.losses} onFinish={finishDuel} onBusy={setArenaBusy} />
       )}
       {view !== "title" && state && params && view === "home" && (
         <main className="layout">
@@ -1808,22 +1832,3 @@ function ProfileView({ ex, pets, params, mode, sound, wallet, onSound, onTitle, 
   );
 }
 
-function ArenaGate({ pets, params, outfits }: { pets: Pet[]; params: Params; outfits: Record<string, Outfit> }) {
-  const fighters = pets.filter((p) => stageOf(p, params) >= 2);
-  return (
-    <main className="view">
-      <div className="view-head">
-        <h1>⚔️ Арена</h1>
-        <p className="muted">3D-дуэли питомцев появятся здесь в следующем обновлении.</p>
-      </div>
-      <div className="panel arena-soon">
-        <div className="arena-pair">
-          {fighters.slice(0, 2).map((p) => (
-            <PetSvg key={p.key} dna={p.dna} stage={3} form={p.form} outfit={outfits[p.key]} size={140} />
-          ))}
-        </div>
-        <p className="muted">Сражаться смогут подростки и взрослые. У вас таких {fighters.length}.</p>
-      </div>
-    </main>
-  );
-}
