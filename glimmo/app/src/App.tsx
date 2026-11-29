@@ -64,6 +64,15 @@ type Banner = { title: string; sub: string; key: number } | null;
 type Float = { id: number; text: string; cls: string };
 type Toast = { id: number; icon: string; title: string; sub: string };
 type Comet = { id: number; top: number; dir: 1 | -1 };
+type View = "title" | "home" | "collection" | "arena" | "shop" | "board" | "profile";
+const NAV: { id: View; icon: string; label: string }[] = [
+  { id: "home", icon: "🏠", label: "Дом" },
+  { id: "collection", icon: "🐾", label: "Коллекция" },
+  { id: "arena", icon: "⚔️", label: "Арена" },
+  { id: "shop", icon: "🛍️", label: "Магазин" },
+  { id: "board", icon: "🏆", label: "Рейтинг" },
+  { id: "profile", icon: "👤", label: "Профиль" },
+];
 
 /** Сборка «только демо» (для ссылки с телефона): devnet открывается полной версией сайта. */
 const DEMO_ONLY = import.meta.env.VITE_DEMO_ONLY === "1";
@@ -109,6 +118,13 @@ export default function App() {
   const [board, setBoard] = useState<Pet[]>([]);
   const [modal, setModal] = useState<null | "adopt" | "breed" | "rename" | "help" | "games" | "starfall" | "cups" | "wardrobe">(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [view, setView] = useState<View>(() => {
+    try {
+      return localStorage.getItem("glimmo-seen") ? ((localStorage.getItem("glimmo-view") as View) || "home") : "title";
+    } catch {
+      return "title";
+    }
+  });
   const [say, setSay] = useState<{ text: string; key: number } | null>(null);
   const [wish, setWish] = useState<(Wish & { pet: string; pats: number }) | null>(null);
   const [comet, setComet] = useState<Comet | null>(null);
@@ -382,6 +398,48 @@ export default function App() {
     toast("💝", "Желание исполнено!", "+8 💎");
     particles.current?.burst("hearts");
   }
+  const buyAcc = (id: string, p: Pet) => {
+    const a = ACCESSORIES.find((x) => x.id === id)!;
+    if (ex.crystals < a.price || ex.owned.includes(id)) return;
+    sfx.coin();
+    const outfit = { ...(ex.outfits[p.key] ?? {}), [a.slot]: id };
+    commit({ ...ex, crystals: ex.crystals - a.price, owned: [...ex.owned, id], outfits: { ...ex.outfits, [p.key]: outfit } });
+    pushLog(`Куплено: ${a.name} · −${a.price} 💎`, true);
+    fulfil("dress", p.key);
+  };
+  const wearAcc = (id: string, p: Pet) => {
+    const a = ACCESSORIES.find((x) => x.id === id)!;
+    const cur = ex.outfits[p.key] ?? {};
+    const outfit = { ...cur, [a.slot]: cur[a.slot] === id ? undefined : id };
+    sfx.click();
+    commit({ ...ex, outfits: { ...ex.outfits, [p.key]: outfit } });
+    if (outfit[a.slot]) fulfil("dress", p.key);
+  };
+  const claimQuest = (id: string) => {
+    const q = ex.quests.find((x) => x.id === id);
+    if (!q || q.claimed || q.progress < q.goal) return;
+    sfx.coin();
+    commit({ ...ex, crystals: ex.crystals + q.reward, questsDone: ex.questsDone + 1, quests: ex.quests.map((x) => (x.id === id ? { ...x, claimed: true } : x)) });
+    pushLog(`Задание «${q.text}» · +${q.reward} 💎`, true);
+  };
+  const chest = () => {
+    const r = openChest(ex);
+    sfx.chest();
+    particles.current?.burst("confetti");
+    commit(r.e);
+    toast("🎁", "Сундук дня", `+${r.reward} 💎 · серия ${r.e.chestStreak}`);
+    pushLog(`Сундук дня · +${r.reward} 💎`, true);
+  };
+  const go = (v: View) => {
+    sfx.click();
+    setView(v);
+    try {
+      localStorage.setItem("glimmo-view", v);
+    } catch {
+      /* пусто */
+    }
+    window.scrollTo({ top: 0 });
+  };
   const canPlay = !!pet && !!params && pet.hatched && pet.satiety >= MIN_SATIETY_TO_PLAY && playLeft <= 0;
   // Итог мини-игры: кристаллы сразу, а опыт и настроение — обычной транзакцией play
   const finishGame = (game: "starfall" | "cups", score: number, lost = false) => {
@@ -429,10 +487,10 @@ export default function App() {
         <i />
       </div>
       <header className="topbar">
-        <div className="logo">
+        <button className="logo" onClick={() => go("title")} title="Главный экран">
           <span className="logo-mark">◉</span>GLIMMO
           <small>питомцы на Solana</small>
-        </div>
+        </button>
         <div className="mode-switch" role="tablist" aria-label="Режим игры">
           <button role="tab" aria-selected={mode === "demo"} className={mode === "demo" ? "on" : ""} onClick={() => setMode("demo")}>
             Демо
@@ -479,7 +537,55 @@ export default function App() {
         </div>
       </header>
 
-      {mode === "chain" && !wallet && (
+      {view !== "title" && (
+        <nav className="nav" aria-label="Разделы">
+          {NAV.map((n) => (
+            <button key={n.id} className={view === n.id ? "on" : ""} onClick={() => go(n.id)} aria-current={view === n.id ? "page" : undefined}>
+              <span className="nav-icon">{n.icon}</span>
+              <span className="nav-label">{n.label}</span>
+              {n.id === "home" && quietBadge(ex, pets, t) && <i className="nav-dot" />}
+            </button>
+          ))}
+        </nav>
+      )}
+
+      {view === "title" && (
+        <TitleScreen
+          totalPets={state?.totalPets ?? 0}
+          maxGen={Math.max(0, ...board.map((p) => p.generation))}
+          myPets={pets}
+          outfits={ex.outfits}
+          demoOnly={DEMO_ONLY}
+          fullUrl={FULL_URL}
+          onPlay={() => {
+            try {
+              localStorage.setItem("glimmo-seen", "1");
+            } catch {
+              /* пусто */
+            }
+            go("home");
+          }}
+          onWallet={() => {
+            try {
+              localStorage.setItem("glimmo-seen", "1");
+            } catch {
+              /* пусто */
+            }
+            setMode("chain");
+            go("home");
+          }}
+          onSection={(v) => {
+            try {
+              localStorage.setItem("glimmo-seen", "1");
+            } catch {
+              /* пусто */
+            }
+            go(v);
+          }}
+        />
+      )}
+
+      {view !== "title" && mode === "chain" && !wallet && (
         <div className="hero">
           <PetSvg dna={[3, 200, 40, 1, 2, 2, 5, 1, ...Array(24).fill(77)]} stage={3} form={1} size={200} />
           <h1>Подключите Phantom</h1>
@@ -493,7 +599,7 @@ export default function App() {
           )}
         </div>
       )}
-      {loadErr && (
+      {view !== "title" && loadErr && (
         <div className="hero">
           <h1>Не получилось загрузить игру</h1>
           <p>{loadErr}</p>
@@ -503,7 +609,64 @@ export default function App() {
         </div>
       )}
 
-      {state && params && (
+      {view !== "title" && state && params && view === "collection" && (
+        <CollectionView
+          pets={pets}
+          params={params}
+          selected={selected}
+          outfits={ex.outfits}
+          onSelect={setSelected}
+          onCare={(k) => {
+            setSelected(k);
+            go("home");
+          }}
+          onAdopt={() => setModal("adopt")}
+        />
+      )}
+      {view !== "title" && state && params && view === "shop" && (
+        <ShopView
+          pet={pet && pet.hatched ? pet : pets.find((p) => p.hatched) ?? null}
+          params={params}
+          ex={ex}
+          sol={state.sol}
+          onAdopt={() => setModal("adopt")}
+          onChest={chest}
+          onBuy={buyAcc}
+          onWear={wearAcc}
+        />
+      )}
+      {view !== "title" && state && params && view === "board" && (
+        <BoardView board={board} mine={new Set(pets.map((p) => p.key))} outfits={ex.outfits} onPick={(k) => { setSelected(k); go("home"); }} />
+      )}
+      {view !== "title" && state && params && view === "profile" && (
+        <ProfileView
+          ex={ex}
+          pets={pets}
+          params={params}
+          mode={mode}
+          sound={sound}
+          wallet={wallet?.publicKey.toBase58()}
+          onSound={() => {
+            setSound(!sound);
+            setSoundState(!sound);
+          }}
+          onTitle={() => go("title")}
+          onReset={() => {
+            DemoBackend.reset();
+            try {
+              localStorage.removeItem(exKey);
+            } catch {
+              /* пусто */
+            }
+            location.reload();
+          }}
+          onHelp={() => setModal("help")}
+        />
+      )}
+      {view !== "title" && state && params && view === "arena" && (
+        <ArenaGate pets={pets} params={params} outfits={ex.outfits} />
+      )}
+      {view !== "title" && state && params && view === "home" && (
         <main className="layout">
           {/* --- Стая --- */}
           <aside className="panel flock">
@@ -702,28 +865,7 @@ export default function App() {
               </button>
             </div>
 
-            <QuestsPanel
-              ex={ex}
-              onClaim={(id) => {
-                const q = ex.quests.find((x) => x.id === id);
-                if (!q || q.claimed || q.progress < q.goal) return;
-                sfx.coin();
-                commit({ ...ex, crystals: ex.crystals + q.reward, questsDone: ex.questsDone + 1, quests: ex.quests.map((x) => (x.id === id ? { ...x, claimed: true } : x)) });
-                pushLog(`Задание «${q.text}» · +${q.reward} 💎`, true);
-              }}
-              onChest={() => {
-                const r = openChest(ex);
-                sfx.chest();
-                particles.current?.burst("confetti");
-                commit(r.e);
-                toast("🎁", "Сундук дня", `+${r.reward} 💎 · серия ${r.e.chestStreak}`);
-                pushLog(`Сундук дня · +${r.reward} 💎`, true);
-              }}
-            />
-
-            {pet && <DnaPanel pet={pet} />}
-
-            <Leaderboard board={board} mine={new Set(pets.map((p) => p.key))} outfits={ex.outfits} onPick={setSelected} />
+            <QuestsPanel ex={ex} onClaim={claimQuest} onChest={chest} />
 
             <div className="panel log">
               <h2>Журнал транзакций</h2>
@@ -842,23 +984,8 @@ export default function App() {
           stage={stageOf(pet, params)}
           ex={ex}
           onClose={() => setModal(null)}
-          onBuy={(id) => {
-            const a = ACCESSORIES.find((x) => x.id === id)!;
-            if (ex.crystals < a.price || ex.owned.includes(id)) return;
-            sfx.coin();
-            const outfit = { ...(ex.outfits[pet.key] ?? {}), [a.slot]: id };
-            commit({ ...ex, crystals: ex.crystals - a.price, owned: [...ex.owned, id], outfits: { ...ex.outfits, [pet.key]: outfit } });
-            pushLog(`Куплено: ${a.name} · −${a.price} 💎`, true);
-            fulfil("dress", pet.key);
-          }}
-          onWear={(id) => {
-            const a = ACCESSORIES.find((x) => x.id === id)!;
-            const cur = ex.outfits[pet.key] ?? {};
-            const outfit = { ...cur, [a.slot]: cur[a.slot] === id ? undefined : id };
-            sfx.click();
-            commit({ ...ex, outfits: { ...ex.outfits, [pet.key]: outfit } });
-            if (outfit[a.slot]) fulfil("dress", pet.key);
-          }}
+          onBuy={(id) => buyAcc(id, pet)}
+          onWear={(id) => wearAcc(id, pet)}
         />
       )}
       <div className="toasts" aria-live="polite">
@@ -1255,6 +1382,20 @@ function QuestsPanel({ ex, onClaim, onChest }: { ex: Extras; onClaim: (id: strin
 }
 
 function Wardrobe({ pet, stage, ex, onClose, onBuy, onWear }: { pet: Pet; stage: number; ex: Extras; onClose: () => void; onBuy: (id: string) => void; onWear: (id: string) => void }) {
+  return (
+    <Modal onClose={onClose} wide label="Гардероб">
+      <h2>👗 Гардероб · {pet.name}</h2>
+      <WardrobeBody pet={pet} stage={stage} ex={ex} onBuy={onBuy} onWear={onWear} />
+      <div className="modal-actions">
+        <button className="btn" onClick={onClose}>
+          Готово
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+function WardrobeBody({ pet, stage, ex, onBuy, onWear }: { pet: Pet; stage: number; ex: Extras; onBuy: (id: string) => void; onWear: (id: string) => void }) {
   const outfit = ex.outfits[pet.key] ?? {};
   const slots: [string, string][] = [
     ["hat", "На голову"],
@@ -1262,8 +1403,7 @@ function Wardrobe({ pet, stage, ex, onClose, onBuy, onWear }: { pet: Pet; stage:
     ["neck", "На шею"],
   ];
   return (
-    <Modal onClose={onClose} wide label="Гардероб">
-      <h2>👗 Гардероб · {pet.name}</h2>
+    <>
       <div className="wardrobe">
         <div className="wr-preview">
           <PetSvg dna={pet.dna} stage={stage} satiety={pet.satiety} mood={Math.max(pet.mood, 70)} form={pet.form} outfit={outfit} size={170} />
@@ -1297,11 +1437,393 @@ function Wardrobe({ pet, stage, ex, onClose, onBuy, onWear }: { pet: Pet; stage:
         </div>
       </div>
       <p className="muted small">Купленный аксессуар можно надевать на любого питомца. Кристаллы дают мини-игры, задания, сундук дня и падающие звёзды.</p>
-      <div className="modal-actions">
-        <button className="btn" onClick={onClose}>
-          Готово
-        </button>
+    </>
+  );
+}
+
+// ---------- Разделы ----------
+
+/** Есть ли дома что-то, что ждёт игрока (точка на вкладке «Дом»). */
+function quietBadge(ex: Extras, pets: Pet[], t: number) {
+  return chestReady(ex) || ex.quests.some((q) => q.progress >= q.goal && !q.claimed) || pets.some((p) => !p.hatched && t >= p.hatchAt);
+}
+
+const TITLE_PETS: { dna: number[]; outfit: Outfit; form: number }[] = [
+  { dna: [12, 190, 40, 1, 0, 2, 140, 1, 9, 3, ...Array(22).fill(60)], outfit: { hat: "crown" }, form: 1 },
+  { dna: [1, 20, 44, 2, 2, 1, 90, 2, 20, 6, ...Array(22).fill(90)], outfit: { face: "shades", neck: "scarf" }, form: 2 },
+  { dna: [3, 120, 220, 3, 1, 3, 5, 1, 10, 1, ...Array(22).fill(30)], outfit: { hat: "tophat", neck: "bowtie" }, form: 1 },
+  { dna: [2, 230, 150, 1, 3, 0, 200, 0, 25, 8, ...Array(22).fill(140)], outfit: { hat: "bow", face: "hearts" }, form: 2 },
+];
+
+function TitleScreen({
+  totalPets,
+  maxGen,
+  myPets,
+  outfits,
+  demoOnly,
+  fullUrl,
+  onPlay,
+  onWallet,
+  onSection,
+}: {
+  totalPets: number;
+  maxGen: number;
+  myPets: Pet[];
+  outfits: Record<string, Outfit>;
+  demoOnly: boolean;
+  fullUrl: string;
+  onPlay: () => void;
+  onWallet: () => void;
+  onSection: (v: View) => void;
+}) {
+  const mine = myPets.filter((p) => p.hatched).slice(0, 4);
+  const cast = mine.length >= 3 ? mine.map((p) => ({ dna: p.dna, outfit: outfits[p.key] ?? {}, form: p.form })) : TITLE_PETS;
+  return (
+    <section className="title-screen">
+      <div className="title-cast" aria-hidden>
+        {cast.map((c, i) => (
+          <div key={i} className={`cast cast-${i}`}>
+            <PetSvg dna={c.dna} stage={3} form={c.form} outfit={c.outfit} mood={95} satiety={90} size={i === 1 ? 210 : 150} />
+          </div>
+        ))}
+        <div className="title-ring" />
       </div>
-    </Modal>
+      <h1 className="title-logo">GLIMMO</h1>
+      <p className="title-tag">Выведи светящегося питомца-NFT, корми, наряжай, скрещивай и выходи на арену. Всё живёт в блокчейне Solana.</p>
+      <div className="title-cta">
+        <button className="btn btn-big btn-play" onClick={onPlay}>
+          ▶ {myPets.length ? "Продолжить" : "Играть"}
+        </button>
+        {demoOnly ? (
+          <a className="btn btn-big btn-ghost" href={fullUrl} target="_blank" rel="noreferrer">
+            👻 Играть с Phantom ↗
+          </a>
+        ) : (
+          <button className="btn btn-big btn-ghost" onClick={onWallet}>
+            👻 Подключить Phantom
+          </button>
+        )}
+      </div>
+      <div className="title-stats">
+        <span>
+          <b>{totalPets}</b> питомцев выведено
+        </span>
+        <span>
+          <b>{maxGen}</b> поколение — самое древнее
+        </span>
+        <span>
+          <b>Token-2022</b> NFT с генами
+        </span>
+      </div>
+      <div className="title-steps">
+        {[
+          ["🥚", "Яйцо", "Купите яйцо: это NFT, гены которого не знает никто до вылупления."],
+          ["💜", "Забота", "Кормите, играйте, заходите каждый день. От ухода зависит облик взрослого."],
+          ["🧬", "Потомство", "Скрещивайте взрослых: гены смешаются, бывают мутации и сияние."],
+          ["⚔️", "Арена", "3D-дуэли питомцев: стихии, приёмы и рейтинг."],
+        ].map(([icon, h, text]) => (
+          <div key={h} className="title-step">
+            <span>{icon}</span>
+            <b>{h}</b>
+            <p>{text}</p>
+          </div>
+        ))}
+      </div>
+      <div className="title-sections">
+        {NAV.map((n) => (
+          <button key={n.id} onClick={() => onSection(n.id)}>
+            <span>{n.icon}</span>
+            {n.label}
+          </button>
+        ))}
+      </div>
+      <p className="muted small title-foot">Solana devnet · Anchor · Token-2022 · демо работает без кошелька</p>
+    </section>
+  );
+}
+
+type Filter = "all" | "adult" | "young" | "egg" | "shiny" | "rare";
+function CollectionView({ pets, params, selected, outfits, onSelect, onCare, onAdopt }: { pets: Pet[]; params: Params; selected: string | null; outfits: Record<string, Outfit>; onSelect: (k: string) => void; onCare: (k: string) => void; onAdopt: () => void }) {
+  const [filter, setFilter] = useState<Filter>("all");
+  const [sort, setSort] = useState<"level" | "rarity" | "new">("level");
+  const list = pets
+    .filter((p) => {
+      const s = stageOf(p, params);
+      if (filter === "adult") return s === 3;
+      if (filter === "young") return s === 1 || s === 2;
+      if (filter === "egg") return s === 0;
+      if (filter === "shiny") return p.hatched && traits(p.dna).shiny;
+      if (filter === "rare") return p.hatched && rarityScore(p.dna) >= 12;
+      return true;
+    })
+    .sort((a, b) => (sort === "level" ? b.level - a.level : sort === "rarity" ? rarityScore(b.dna) - rarityScore(a.dna) : b.id - a.id));
+  const cur = pets.find((p) => p.key === selected) ?? pets[0];
+  const byKey = (k: string | null) => (k ? pets.find((p) => p.key === k) : undefined);
+  const children = cur ? pets.filter((p) => p.parentA === cur.key || p.parentB === cur.key) : [];
+  const t = now();
+  const filters: [Filter, string][] = [
+    ["all", "Все"],
+    ["adult", "Взрослые"],
+    ["young", "Малыши"],
+    ["egg", "Яйца"],
+    ["shiny", "✦ Сияющие"],
+    ["rare", "Редкие+"],
+  ];
+  const Mini = ({ p, label }: { p?: Pet; label: string }) => (
+    <button className={`tree-node ${p ? "" : "empty"}`} disabled={!p} onClick={() => p && onSelect(p.key)}>
+      {p ? <PetSvg dna={p.hatched ? p.dna : eggDna(p)} stage={stageOf(p, params)} form={p.form} outfit={outfits[p.key]} size={64} /> : <span className="tree-q">?</span>}
+      <b>{p ? p.name : "неизвестно"}</b>
+      <small>{label}</small>
+    </button>
+  );
+  return (
+    <main className="view">
+      <div className="view-head">
+        <h1>🐾 Коллекция</h1>
+        <p className="muted">
+          {pets.length} питомцев · самое старшее поколение {Math.max(0, ...pets.map((p) => p.generation))}
+        </p>
+      </div>
+      <div className="filters">
+        {filters.map(([id, label]) => (
+          <button key={id} className={filter === id ? "on" : ""} onClick={() => setFilter(id)}>
+            {label}
+          </button>
+        ))}
+        <select value={sort} onChange={(e) => setSort(e.target.value as any)} aria-label="Сортировка">
+          <option value="level">по уровню</option>
+          <option value="rarity">по редкости</option>
+          <option value="new">сначала новые</option>
+        </select>
+      </div>
+      <div className="coll-layout">
+        <div className="coll-grid">
+          {list.map((p) => {
+            const s = stageOf(p, params);
+            return (
+              <button key={p.key} className={`coll-card ${cur?.key === p.key ? "sel" : ""}`} onClick={() => onSelect(p.key)}>
+                <PetSvg dna={p.hatched ? p.dna : eggDna(p)} stage={s} satiety={p.satiety} mood={p.mood} form={p.form} outfit={outfits[p.key]} eggProgress={Math.min(1, (t - p.bornAt) / Math.max(1, p.hatchAt - p.bornAt))} size={110} />
+                <b>{p.name}</b>
+                <span className="muted small">{s === 0 ? "яйцо" : `ур. ${p.level} · ${STAGE_NAMES[s]}`}</span>
+                {p.hatched && <RarityBadge dna={p.dna} />}
+              </button>
+            );
+          })}
+          <button className="coll-card adopt" onClick={onAdopt}>
+            <span className="adopt-egg">🥚</span>
+            <b>Новое яйцо</b>
+            <span className="muted small">{params.eggPrice / 1e9} SOL</span>
+          </button>
+          {list.length === 0 && <p className="muted">Под этот фильтр никто не подходит.</p>}
+        </div>
+        {cur && (
+          <aside className="side">
+            <div className="panel tree">
+              <h2>Родословная · {cur.name}</h2>
+              {cur.generation === 0 && !cur.parentA ? (
+                <p className="muted small">Основатель рода: вылупился из купленного яйца, поколение 0.</p>
+              ) : (
+                <div className="tree-row">
+                  <Mini p={byKey(cur.parentA)} label="родитель" />
+                  <Mini p={byKey(cur.parentB)} label="родитель" />
+                </div>
+              )}
+              {(cur.generation > 0 || cur.parentA) && <div className="tree-line" />}
+              <div className="tree-row">
+                <Mini p={cur} label={`поколение ${cur.generation}`} />
+              </div>
+              {children.length > 0 && (
+                <>
+                  <div className="tree-line" />
+                  <div className="tree-row">
+                    {children.map((c) => (
+                      <Mini key={c.key} p={c} label="ребёнок" />
+                    ))}
+                  </div>
+                </>
+              )}
+              <button className="btn" onClick={() => onCare(cur.key)}>
+                🏠 Ухаживать за {cur.name}
+              </button>
+            </div>
+            <DnaPanel pet={cur} />
+          </aside>
+        )}
+      </div>
+    </main>
+  );
+}
+
+function ShopView({ pet, params, ex, sol, onAdopt, onChest, onBuy, onWear }: { pet: Pet | null; params: Params; ex: Extras; sol: number; onAdopt: () => void; onChest: () => void; onBuy: (id: string, p: Pet) => void; onWear: (id: string, p: Pet) => void }) {
+  const ready = chestReady(ex);
+  return (
+    <main className="view">
+      <div className="view-head">
+        <h1>🛍️ Магазин</h1>
+        <p className="muted">
+          ◎ {sol.toFixed(3)} SOL · 💎 {ex.crystals} кристаллов
+        </p>
+      </div>
+      <div className="shop-top">
+        <div className="panel shop-card shop-egg">
+          <span className="shop-icon">🥚</span>
+          <div>
+            <h2>Яйцо Глимма</h2>
+            <p className="muted small">NFT Token-2022. Гены выпадут при вылуплении, шанс сияющего ≈5%.</p>
+          </div>
+          <button className="btn btn-feed" onClick={onAdopt}>
+            {params.eggPrice / 1e9} SOL
+          </button>
+        </div>
+        <div className={`panel shop-card ${ready ? "shop-ready" : ""}`}>
+          <span className="shop-icon">{ready ? "🎁" : "📦"}</span>
+          <div>
+            <h2>Сундук дня</h2>
+            <p className="muted small">{ready ? "Бесплатно раз в день, награда растёт с серией." : `Открыт сегодня · серия ${ex.chestStreak}`}</p>
+          </div>
+          <button className="btn btn-food" disabled={!ready} onClick={onChest}>
+            {ready ? "Открыть" : "Завтра"}
+          </button>
+        </div>
+      </div>
+      <div className="panel">
+        <h2>Аксессуары {pet ? `· примерка на ${pet.name}` : ""}</h2>
+        {pet ? <WardrobeBody pet={pet} stage={stageOf(pet, params)} ex={ex} onBuy={(id) => onBuy(id, pet)} onWear={(id) => onWear(id, pet)} /> : <p className="muted">Сначала вырастите питомца из яйца.</p>}
+      </div>
+    </main>
+  );
+}
+
+/** Сезон длится две недели; награды за место — косметика. */
+function season() {
+  const len = 14 * 86400000;
+  const start = Date.UTC(2026, 0, 5);
+  const n = Math.floor((Date.now() - start) / len);
+  const end = start + (n + 1) * len;
+  return { n: n + 1, left: Math.max(0, Math.floor((end - Date.now()) / 1000)) };
+}
+
+function BoardView({ board, mine, outfits, onPick }: { board: Pet[]; mine: Set<string>; outfits: Record<string, Outfit>; onPick: (k: string) => void }) {
+  const s = season();
+  const top = [...board].filter((p) => p.hatched).sort((a, b) => powerScore(b) - powerScore(a));
+  const podium = top.slice(0, 3);
+  const myBest = top.findIndex((p) => mine.has(p.key));
+  return (
+    <main className="view">
+      <div className="view-head">
+        <h1>🏆 Рейтинг</h1>
+        <p className="muted">Сезон {s.n} · до конца {fmtDuration(s.left)}</p>
+      </div>
+      <div className="podium">
+        {[1, 0, 2].map((i) =>
+          podium[i] ? (
+            <div key={i} className={`pod pod-${i + 1} ${mine.has(podium[i].key) ? "me" : ""}`}>
+              <PetSvg dna={podium[i].dna} stage={3} form={podium[i].form} outfit={mine.has(podium[i].key) ? outfits[podium[i].key] : i === 0 ? { hat: "crown" } : undefined} size={i === 0 ? 130 : 100} />
+              <b>{podium[i].name}</b>
+              <span>{powerScore(podium[i])}</span>
+              <div className="pod-base">{i + 1}</div>
+            </div>
+          ) : null
+        )}
+      </div>
+      <div className="board-layout">
+        <Leaderboard board={board} mine={mine} outfits={outfits} onPick={onPick} />
+        <div className="panel">
+          <h2>Награды сезона</h2>
+          <ul className="rewards">
+            <li>🥇 1 место — 👑 корона и 150 💎</li>
+            <li>🥈 2 место — 🏅 медаль и 100 💎</li>
+            <li>🥉 3 место — 🎩 цилиндр и 60 💎</li>
+            <li>Топ-10 — 30 💎</li>
+          </ul>
+          <p className="muted small">
+            {myBest >= 0 ? `Ваш лучший питомец сейчас на ${myBest + 1} месте.` : "Ваших питомцев пока нет в рейтинге."} Очки = редкость × 10 + уровень × 15 + привязанность + поколение × 20. Скоро сюда добавится рейтинг арены.
+          </p>
+        </div>
+      </div>
+    </main>
+  );
+}
+
+function ProfileView({ ex, pets, params, mode, sound, wallet, onSound, onTitle, onReset, onHelp }: { ex: Extras; pets: Pet[]; params: Params; mode: Mode; sound: boolean; wallet?: string; onSound: () => void; onTitle: () => void; onReset: () => void; onHelp: () => void }) {
+  const hatched = pets.filter((p) => p.hatched);
+  const stats: [string, string | number][] = [
+    ["Питомцев", pets.length],
+    ["Взрослых", pets.filter((p) => stageOf(p, params) === 3).length],
+    ["Сумма уровней", hatched.reduce((a, p) => a + p.level, 0)],
+    ["Старшее поколение", Math.max(0, ...pets.map((p) => p.generation))],
+    ["Лучшая серия 🔥", Math.max(0, ...hatched.map((p) => p.streak))],
+    ["Рекорд «Звездопада»", ex.bestStarfall],
+    ["Заданий выполнено", ex.questsDone],
+    ["Кристаллов 💎", ex.crystals],
+  ];
+  return (
+    <main className="view">
+      <div className="view-head">
+        <h1>👤 Профиль</h1>
+        <p className="muted">{mode === "chain" ? (wallet ? `Кошелёк ${wallet.slice(0, 4)}…${wallet.slice(-4)} · devnet` : "Кошелёк не подключён") : "Демо-режим, всё хранится в этом браузере"}</p>
+      </div>
+      <div className="stat-grid">
+        {stats.map(([k, v]) => (
+          <div key={k} className="panel stat-tile">
+            <b>{v}</b>
+            <span>{k}</span>
+          </div>
+        ))}
+      </div>
+      <div className="panel">
+        <h2>
+          Достижения <span className="muted">{ex.achievements.length} / {ACHIEVEMENTS.length}</span>
+        </h2>
+        <div className="achv-list">
+          {ACHIEVEMENTS.map((a) => (
+            <div key={a.id} className={`achv-item ${ex.achievements.includes(a.id) ? "on" : ""}`}>
+              <span>{a.icon}</span>
+              <div>
+                <b>{a.name}</b>
+                <small>{a.text}</small>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="panel settings">
+        <h2>Настройки</h2>
+        <button className="btn btn-ghost" onClick={onSound}>
+          {sound ? "🔊 Звук включён" : "🔇 Звук выключен"}
+        </button>
+        <button className="btn btn-ghost" onClick={onHelp}>
+          ? Правила игры
+        </button>
+        <button className="btn btn-ghost" onClick={onTitle}>
+          ◉ Главный экран
+        </button>
+        {mode === "demo" && (
+          <button className="btn btn-ghost danger" onClick={onReset}>
+            ↺ Начать демо заново
+          </button>
+        )}
+      </div>
+    </main>
+  );
+}
+
+function ArenaGate({ pets, params, outfits }: { pets: Pet[]; params: Params; outfits: Record<string, Outfit> }) {
+  const fighters = pets.filter((p) => stageOf(p, params) >= 2);
+  return (
+    <main className="view">
+      <div className="view-head">
+        <h1>⚔️ Арена</h1>
+        <p className="muted">3D-дуэли питомцев появятся здесь в следующем обновлении.</p>
+      </div>
+      <div className="panel arena-soon">
+        <div className="arena-pair">
+          {fighters.slice(0, 2).map((p) => (
+            <PetSvg key={p.key} dna={p.dna} stage={3} form={p.form} outfit={outfits[p.key]} size={140} />
+          ))}
+        </div>
+        <p className="muted">Сражаться смогут подростки и взрослые. У вас таких {fighters.length}.</p>
+      </div>
+    </main>
   );
 }
