@@ -8,10 +8,10 @@ resolution = true
 skip-lint = false
 
 [programs.localnet]
-glimmo = "HSKLQX3Q8pwhn8gJfgDvHjVwyBV5DgGqVGCFicUuxdeX"
+glimmo = "38MLUSPvhevr8aKPJi5UEBiuvLB7RYazGoPm8tazpa1t"
 
 [programs.devnet]
-glimmo = "HSKLQX3Q8pwhn8gJfgDvHjVwyBV5DgGqVGCFicUuxdeX"
+glimmo = "38MLUSPvhevr8aKPJi5UEBiuvLB7RYazGoPm8tazpa1t"
 
 [provider]
 cluster = "localnet"

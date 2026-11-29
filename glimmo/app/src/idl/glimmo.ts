@@ -5,7 +5,7 @@
  * IDL can be found at `target/idl/glimmo.json`.
  */
 export type Glimmo = {
-  "address": "HSKLQX3Q8pwhn8gJfgDvHjVwyBV5DgGqVGCFicUuxdeX",
+  "address": "38MLUSPvhevr8aKPJi5UEBiuvLB7RYazGoPm8tazpa1t",
   "metadata": {
     "name": "glimmo",
     "version": "0.1.0",
@@ -1211,7 +1211,7 @@ export type Glimmo = {
             "Только тот, кто задеплоил программу (upgrade authority), может создать",
             "игру — иначе первый встречный стал бы админом и забрал казну."
           ],
-          "address": "HSKLQX3Q8pwhn8gJfgDvHjVwyBV5DgGqVGCFicUuxdeX"
+          "address": "38MLUSPvhevr8aKPJi5UEBiuvLB7RYazGoPm8tazpa1t"
         },
         {
           "name": "programData"

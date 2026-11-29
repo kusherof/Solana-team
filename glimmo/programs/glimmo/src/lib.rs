@@ -19,7 +19,7 @@ pub mod state;
 use instructions::*;
 pub use state::GameParams;
 
-declare_id!("HSKLQX3Q8pwhn8gJfgDvHjVwyBV5DgGqVGCFicUuxdeX");
+declare_id!("38MLUSPvhevr8aKPJi5UEBiuvLB7RYazGoPm8tazpa1t");
 
 #[program]
 pub mod glimmo {
