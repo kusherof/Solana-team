@@ -1,5 +1,5 @@
 # Публикует веб-игру Glimmo на GitHub Pages: https://kusherof.github.io/Solana-team/
-# Один раз включите: Settings → Pages → Source: GitHub Actions.
+# Пробует включить Pages сам; если у токена не хватит прав, включите один раз: Settings → Pages → Source: GitHub Actions.
 name: Glimmo Pages
 
 on:
@@ -25,6 +25,10 @@ jobs:
         working-directory: glimmo/app
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+        continue-on-error: true
+        with:
+          enablement: true
       - uses: actions/setup-node@v4
         with:
           node-version: 22
