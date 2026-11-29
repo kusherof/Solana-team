@@ -7,6 +7,7 @@
 - Запуск и деплой по шагам: [glimmo/ЗАПУСК.md](glimmo/ЗАПУСК.md)
 - Демо без кошелька: ссылка в описании PR #3
 - Версия с devnet: https://kusherof.github.io/Solana-team/ (сайт публикуется после слияния PR в `main`, программу в devnet деплоит GitHub Actions)
+- Программа в devnet: [`38MLUSPvhevr8aKPJi5UEBiuvLB7RYazGoPm8tazpa1t`](https://explorer.solana.com/address/38MLUSPvhevr8aKPJi5UEBiuvLB7RYazGoPm8tazpa1t?cluster=devnet)
 
 ![Главный экран](glimmo/docs/screenshots/title.jpg)
 

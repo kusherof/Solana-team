@@ -169,6 +169,15 @@ glimmo/
 | `Glimmo Devnet` (`.github/workflows/glimmo-devnet.yml`) | при изменении программы | собирает программу, деплоит в devnet ключом из кэша Actions, создаёт игру (`devnet-init.ts`), коммитит адрес программы, IDL и `deployments/devnet.json` |
 | `Glimmo Pages` (`.github/workflows/glimmo-pages.yml`) | при изменении сайта в `main` | собирает сайт с публичным devnet RPC и публикует на https://kusherof.github.io/Solana-team/ |
 
+Текущий деплой (подробности в [`deployments/devnet.json`](deployments/devnet.json)):
+
+| | Адрес |
+|---|---|
+| Программа | [`38MLUSPvhevr8aKPJi5UEBiuvLB7RYazGoPm8tazpa1t`](https://explorer.solana.com/address/38MLUSPvhevr8aKPJi5UEBiuvLB7RYazGoPm8tazpa1t?cluster=devnet) |
+| Config | `97MC7FEcnHck2m2uW5ypfHvmwLRY2M4ACGVC7bKoKCRE` |
+| Еда FOOD (mint) | `2So8tCNpHo4HwpsdSZqirC3fTqzSaxXdSLkYYLzbhomb` |
+| Создание игры | [транзакция](https://explorer.solana.com/tx/5FdmFgnDJXGubo7T2aLmniHAN35a7crYuQtgendc5t4NwTt3fFjLHzvUVGxwwHv3t78GL392ptNLJfTjs1add5gY?cluster=devnet) |
+
 Кран devnet не выдаёт SOL серверам GitHub, поэтому для первого деплоя адрес деплоера пополняют один раз на https://faucet.solana.com (около 7 SOL). Адрес и нужная сумма пишутся в сводке запуска; workflow ждёт перевода 50 минут.
 
 Чтобы играть в devnet: в Phantom включите **Настройки → Режим разработчика → Testnet Mode** и выберите **Solana Devnet**, затем откройте сайт и переключитесь на **Devnet**. Если SOL на кошельке мало, на сайте есть кнопка «Получить 1 SOL». На телефоне сайт открывается во встроенном браузере Phantom и сразу включает devnet.
