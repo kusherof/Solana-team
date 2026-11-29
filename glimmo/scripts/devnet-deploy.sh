@@ -57,10 +57,21 @@ if [ "$MODE" = upgrade ]; then
 fi
 
 if [ "$MODE" != same ]; then
+  # Буфер с постоянным ключом: при сбое запись продолжается с того же места, SOL в буфере не теряются
+  BUFFER="$KEYS/glimmo-buffer.json"
+  [ -f "$BUFFER" ] || solana-keygen new --no-bip39-passphrase --silent -o "$BUFFER"
+  BUF_ADDR="$(solana-keygen pubkey "$BUFFER")"
+  # Старые буферы от прерванных попыток закрываем, их SOL возвращаются деплоеру
+  for b in $(solana program show --buffers --output json 2>/dev/null | grep -oP '"address":\s*"\K[^"]+' || true); do
+    [ "$b" = "$BUF_ADDR" ] || solana program close "$b" --bypass-warning >/dev/null 2>&1 || true
+  done
   # Нужно: аренда буфера + аренда данных программы (при обновлении только буфер) и запас на комиссии
   LEN="$(stat -c %s "$SO")"
   RENT="$(solana rent "$((LEN + 45))" --lamports | grep -oP '\d+')"
   [ "$MODE" = new ] && NEED=$(( 2 * RENT + 300000000 )) || NEED=$(( RENT + 300000000 ))
+  # Если буфер уже частично записан, его SOL уже лежат в нём
+  BB="$(solana balance "$BUF_ADDR" --lamports 2>/dev/null | grep -oP '^\d+' || echo 0)"
+  NEED=$(( NEED - BB ))
   bal() { solana balance "$ME" --lamports | grep -oP '^\d+'; }
   note "Деплоеру нужно $((NEED / 1000000)) mSOL devnet. Адрес для пополнения: $ME"
   # Кран devnet часто не даёт SOL серверам GitHub, поэтому ещё и ждём перевода (faucet.solana.com или Phantom) до 50 минут
@@ -76,11 +87,18 @@ if [ "$MODE" != same ]; then
     note "Не хватило devnet SOL: на $ME сейчас $((B / 1000000)) mSOL, нужно $((NEED / 1000000)) mSOL. Кран devnet ограничивает выдачу, пополните адрес на faucet.solana.com и перезапустите workflow (ключ сохраняется в кэше)."
     exit 1
   fi
-  if [ "$MODE" = new ]; then
-    solana program deploy "$SO" --program-id "$PROGRAM_KEY" --upgrade-authority "$DEPLOYER" --use-rpc --max-sign-attempts 60 --with-compute-unit-price 10000
-  else
-    solana program deploy "$SO" --program-id "$PID" --upgrade-authority "$DEPLOYER" --use-rpc --max-sign-attempts 60 --with-compute-unit-price 10000
-  fi
+  TARGET=$([ "$MODE" = new ] && echo "$PROGRAM_KEY" || echo "$PID")
+  ok=""
+  for attempt in 1 2 3 4 5 6; do
+    # Чередуем отправку через TPU и через RPC: публичный RPC ограничивает частоту запросов
+    EXTRA=$([ $((attempt % 2)) -eq 0 ] && echo "--use-rpc" || echo "")
+    if solana program deploy "$SO" --program-id "$TARGET" --buffer "$BUFFER" --upgrade-authority "$DEPLOYER" \
+      $EXTRA --max-sign-attempts 100 --with-compute-unit-price 20000; then ok=1; break; fi
+    echo "Попытка $attempt не удалась, продолжаю запись буфера"
+    sleep 20
+  done
+  [ -n "$ok" ] || { note "Деплой не прошёл за 6 попыток (сеть devnet перегружена). Перезапустите workflow: запись продолжится с того же места."; exit 1; }
+  rm -f "$BUFFER"
 fi
 
 # Создать игру (или обновить параметры)
