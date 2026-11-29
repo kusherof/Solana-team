@@ -18,7 +18,7 @@ Glimmo — игра, где каждый питомец является NFT в 
 |---|---|
 | ![Звездопад](docs/screenshots/starfall.jpg) | ![Гардероб](docs/screenshots/wardrobe.jpg) |
 
-**Сыграть с телефона:** демо-версия открывается по ссылке из PR, полная версия с devnet публикуется на GitHub Pages: https://kusherof.github.io/Solana-team/ (см. «Телефон» ниже).
+**Сыграть:** демо без кошелька открывается по ссылке из PR сразу. Версия с devnet появится на https://kusherof.github.io/Solana-team/ после слияния PR в `main` (см. «Devnet и GitHub Pages» ниже).
 
 ## Что умеет игра
 
@@ -156,10 +156,22 @@ glimmo/
 
 - Вёрстка рассчитана на экран телефона.
 - Демо без кошелька открывается по ссылке из описания PR.
-- Полная версия публикуется на GitHub Pages workflow-ом `.github/workflows/glimmo-pages.yml` после слияния в `main`. Один раз включите: **Settings → Pages → Source: GitHub Actions**. Адрес: https://kusherof.github.io/Solana-team/
 - В мобильном браузере расширений кошельков нет, поэтому на телефоне сайт показывает кнопку «открыть игру в Phantom»: она открывает страницу во встроенном браузере приложения Phantom, где кошелёк подключается как обычно.
 
 <img src="docs/screenshots/mobile.jpg" width="260" alt="Телефон" />
+
+### Devnet и GitHub Pages
+
+Всё публикуется автоматически, руками ничего собирать не нужно:
+
+| Workflow | Когда запускается | Что делает |
+|---|---|---|
+| `Glimmo Devnet` (`.github/workflows/glimmo-devnet.yml`) | при изменении программы | собирает программу, деплоит в devnet ключом из кэша Actions, создаёт игру (`devnet-init.ts`), коммитит адрес программы, IDL и `deployments/devnet.json` |
+| `Glimmo Pages` (`.github/workflows/glimmo-pages.yml`) | при изменении сайта в `main` | собирает сайт с публичным devnet RPC и публикует на https://kusherof.github.io/Solana-team/ |
+
+Кран devnet не выдаёт SOL серверам GitHub, поэтому для первого деплоя адрес деплоера пополняют один раз на https://faucet.solana.com (около 7 SOL). Адрес и нужная сумма пишутся в сводке запуска; workflow ждёт перевода 50 минут.
+
+Чтобы играть в devnet: в Phantom включите **Настройки → Режим разработчика → Testnet Mode** и выберите **Solana Devnet**, затем откройте сайт и переключитесь на **Devnet**. Если SOL на кошельке мало, на сайте есть кнопка «Получить 1 SOL». На телефоне сайт открывается во встроенном браузере Phantom и сразу включает devnet.
 
 ## Запуск
 
