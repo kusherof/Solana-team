@@ -514,7 +514,7 @@ button.logo { border: 0; padding: 0; cursor: pointer; }
   .title-tag { font-size: 15px; }
 }
 /* общие разделы */
-.view { display: grid; gap: 16px; }
+.view { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
 .view-head { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
 .view-head h1 { margin: 0; font-family: Unbounded; font-size: 28px; }
 .view-head p { margin: 0; }
@@ -681,4 +681,58 @@ button.logo { border: 0; padding: 0; cursor: pointer; }
   .fx-crit, .fx-special { font-size: 22px; }
   .app.in-battle .nav { display: none; }
   .app.in-battle { padding-bottom: 16px; }
+}
+
+/* PvP */
+.arena-tabs { display: flex; gap: 6px; padding: 5px; border-radius: 999px; background: rgba(255, 255, 255, 0.05); border: 1px solid var(--panel-b); width: max-content; max-width: 100%; }
+.arena-tabs button { border: 0; background: none; color: var(--muted); font: inherit; font-weight: 800; padding: 9px 18px; border-radius: 999px; cursor: pointer; }
+.arena-tabs button.on { color: #fff; background: linear-gradient(90deg, var(--violet), var(--pink)); box-shadow: 0 0 16px rgba(255, 106, 213, 0.35); }
+.panel .arena-rating { display: inline-block; margin: 0 0 10px; }
+.pvp-plan p { margin: 6px 0 12px; }
+.plan-slots { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; }
+.slot { position: relative; display: grid; justify-items: center; gap: 2px; padding: 8px 2px 6px; border-radius: 14px; border: 1px dashed rgba(255, 255, 255, 0.2); background: rgba(255, 255, 255, 0.03); color: var(--text); font: inherit; cursor: pointer; min-width: 0; }
+.slot small { font-size: 10px; color: var(--muted); font-weight: 800; }
+.slot span { font-size: 24px; line-height: 1.1; }
+.slot em { font-style: normal; font-size: 9px; letter-spacing: -2px; min-height: 12px; color: var(--amber); }
+.slot.next { border-color: var(--pink); box-shadow: 0 0 12px rgba(255, 106, 213, 0.35); }
+.slot.m0, .slot.m1, .slot.m2 { border-style: solid; }
+.slot.m0 { background: rgba(255, 122, 61, 0.16); }
+.slot.m1 { background: rgba(94, 242, 255, 0.14); }
+.slot.m2 { background: rgba(255, 106, 213, 0.18); }
+.slot.fizzle { border-color: var(--danger); }
+.slot.fizzle::after { content: "!"; position: absolute; top: 2px; right: 6px; color: var(--danger); font-weight: 900; }
+.warn { color: var(--amber); }
+.plan-actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0; }
+.plan-actions .move-btn { padding: 8px; }
+.plan-actions .move-btn .mi { font-size: 24px; }
+.plan-tools, .stakes { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.chip-stake { border: 1px solid var(--panel-b); background: rgba(255, 255, 255, 0.05); color: var(--text); font: inherit; font-weight: 800; font-size: 13px; padding: 6px 10px; border-radius: 999px; cursor: pointer; }
+.chip-stake.on { border-color: var(--amber); background: rgba(255, 207, 90, 0.14); color: var(--amber); }
+.chip-stake:disabled { opacity: 0.4; cursor: default; }
+.center { text-align: center; }
+.duel-list { display: grid; gap: 8px; }
+.duel-card { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 16px; background: rgba(255, 255, 255, 0.04); border: 1px solid var(--panel-b); }
+.duel-card.hot { border-color: var(--pink); box-shadow: 0 0 16px rgba(255, 106, 213, 0.25); }
+.duel-card.won { border-color: rgba(141, 255, 138, 0.5); }
+.duel-card.lost { border-color: rgba(255, 107, 139, 0.4); }
+.duel-info { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.duel-info b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.duel-vs { display: flex; align-items: center; gap: 2px; }
+.duel-vs small { color: var(--muted); font-weight: 800; font-size: 10px; }
+.duel-card .btn { flex: 0 0 auto; }
+.no-pet.small { width: 48px; height: 48px; display: grid; place-items: center; font-size: 20px; }
+.replay-plans { display: grid; gap: 8px; }
+.replay-plan { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 16px; background: rgba(255, 255, 255, 0.04); border: 1px solid var(--panel-b); }
+.replay-plan b { width: 110px; flex: 0 0 auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.replay-plan span { display: flex; gap: 6px; flex-wrap: wrap; }
+.replay-plan i { font-style: normal; font-size: 22px; opacity: 0.35; transition: 0.3s; }
+.replay-plan i.done { opacity: 1; }
+@media (max-width: 760px) {
+  .arena-tabs { width: 100%; }
+  .arena-tabs button { flex: 1; padding: 9px 6px; font-size: 13px; }
+  .plan-slots { grid-template-columns: repeat(4, 1fr); }
+  .duel-card { flex-wrap: wrap; }
+  .duel-card .btn { width: 100%; justify-content: center; }
+  .replay-plan b { width: 80px; font-size: 13px; }
+  .replay-plan i { font-size: 18px; }
 }

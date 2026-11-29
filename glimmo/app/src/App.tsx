@@ -42,6 +42,7 @@ import {
 import { setSound, sfx, soundOn } from "./game/sound";
 import { Cups, Starfall } from "./components/MiniGames";
 import Arena, { DuelOutcome } from "./components/Arena";
+import type { PvpApi } from "./game/pvp";
 import {
   ACCESSORIES,
   ACHIEVEMENTS,
@@ -688,7 +689,7 @@ export default function App() {
         />
       )}
       {view !== "title" && state && params && view === "arena" && (
-        <Arena pets={pets} params={params} outfits={ex.outfits} board={board} rating={ex.rating} wins={ex.wins} losses={ex.losses} onFinish={finishDuel} onBusy={setArenaBusy} />
+        <Arena pets={pets} params={params} outfits={ex.outfits} board={board} rating={ex.rating} wins={ex.wins} losses={ex.losses} onFinish={finishDuel} onBusy={setArenaBusy} pvp={backend as unknown as PvpApi} food={state.food} act={act} />
       )}
       {view !== "title" && state && params && view === "home" && (
         <main className="layout">

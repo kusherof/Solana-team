@@ -173,3 +173,13 @@ export function simulatePvp(f: [Fighter, Fighter], plans: [number[], number[]], 
   }
   return out;
 }
+
+/** Ожидаемый счёт в промилле при разнице 0, 25 … 800 — та же таблица, что в battle.rs. */
+const ELO_TABLE = [500, 464, 429, 394, 360, 327, 297, 267, 240, 215, 192, 170, 151, 133, 118, 104, 91, 80, 70, 61, 53, 46, 40, 35, 31, 27, 23, 20, 17, 15, 13, 11, 10];
+/** Изменение рейтинга как в программе. score: 0 поражение, 1 ничья, 2 победа. */
+export function eloDelta(me: number, foe: number, score: 0 | 1 | 2): number {
+  const d = foe - me;
+  const e = d >= 0 ? ELO_TABLE[Math.floor(Math.min(d, 800) / 25)] : 1000 - ELO_TABLE[Math.floor(Math.min(-d, 800) / 25)];
+  const x = 32 * (score * 500 - e);
+  return Math.trunc((x + (x >= 0 ? 500 : -500)) / 1000);
+}

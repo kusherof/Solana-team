@@ -35,7 +35,13 @@ import {
   withDecay,
 } from "./model";
 
+import { eloDelta, makeFighter } from "./battle";
+import { DuelInfo, DuelSide, FighterRecord, NEW_RECORD, PvpApi, loadPlan, randomPlan, randomSalt, replayDuel, savePlan } from "./pvp";
+
 const KEY = "glimmo-demo-v2";
+const ME = "you";
+/** Соперники-призраки в демо раскрывают ходы сразу и ждут вас 2 минуты. */
+const DEMO_REVEAL = 120;
 
 export const DEMO_PARAMS: Params = {
   eggPrice: 50_000_000,
@@ -117,9 +123,9 @@ function npcPets(): Pet[] {
   });
 }
 
-export class DemoBackend implements Backend {
+export class DemoBackend implements Backend, PvpApi {
   kind = "demo" as const;
-  private s: Saved & { npcs?: Pet[] };
+  private s: Saved & { npcs?: Pet[]; duels?: DuelInfo[]; records?: Record<string, FighterRecord> };
 
   constructor() {
     let saved: any = null;
@@ -164,7 +170,8 @@ export class DemoBackend implements Backend {
   }
 
   async load(): Promise<GameState> {
-    const { npcs, ...rest } = structuredClone(this.s);
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const { npcs, duels, records, ...rest } = structuredClone(this.s);
     return { ...rest, params: DEMO_PARAMS };
   }
 
@@ -308,5 +315,201 @@ export class DemoBackend implements Backend {
     const child = this.newEgg(name, [pa, pb]);
     this.save();
     return { sig, newPetKey: child.key, message: `−${cost} FOOD, гены смешаются при вылуплении` };
+  }
+
+  // ---------- PvP с «призраками» ----------
+  private side(p: Pet, owner: string): DuelSide {
+    return { pet: p.key, owner, name: p.name, dna: [...p.dna], level: p.level, form: p.form, hatched: p.hatched };
+  }
+  private stats(p: Pet) {
+    const f = makeFighter(withDecay(p, DEMO_PARAMS));
+    return { element: f.element, maxHp: f.maxHp, atk: f.atk, def: f.def };
+  }
+  private rec(pet: string): FighterRecord {
+    this.s.records ??= {};
+    return (this.s.records[pet] ??= { ...NEW_RECORD });
+  }
+  private npc(exclude?: string): Pet {
+    const list = (this.s.npcs ?? []).filter((p) => p.key !== exclude);
+    return list[Math.floor(Math.random() * list.length)];
+  }
+  private petOf(key: string): Pet | undefined {
+    return this.s.pets.find((p) => p.key === key) ?? this.s.npcs?.find((p) => p.key === key);
+  }
+  private ghostReveal(d: DuelInfo, side: 0 | 1) {
+    d.revealed[side] = true;
+    d.moves[side] = randomPlan();
+    d.salts[side] = randomSalt();
+  }
+
+  private async tickGhosts() {
+    this.s.duels ??= [];
+    const t = now();
+    const ds = this.s.duels;
+    // всегда пара открытых вызовов от соседей
+    const open = ds.filter((d) => d.state === 0 && d.mySide === null).length;
+    for (let i = open; i < 2 && this.s.npcs?.length; i++) {
+      const n = this.npc(ds.find((d) => d.state === 0 && d.mySide === null)?.a.pet);
+      ds.unshift(this.blank(this.side(n, n.owner ?? "npc"), [0, 2, 5][Math.floor(Math.random() * 3)], null));
+    }
+    for (const d of ds) {
+      // соперник принимает ваш вызов через пару секунд
+      if (d.state === 0 && d.mySide === 0 && t - d.createdAt >= 3) {
+        const n = this.npc();
+        const mine = this.petOf(d.a.pet);
+        if (!mine) continue;
+        d.b = this.side(n, n.owner ?? "npc");
+        d.stats = [this.stats(mine), this.stats(n)];
+        d.state = 1;
+        d.deadline = t + DEMO_REVEAL;
+        this.ghostReveal(d, 1);
+      }
+      if (d.state === 1 && t > d.deadline) await this.settle(d, true);
+    }
+    this.s.duels = ds.slice(0, 30);
+    this.save();
+  }
+
+  private blank(a: DuelSide, stake: number, mySide: 0 | null): DuelInfo {
+    return {
+      key: fakeKey(),
+      keyBytes: randomBytes(32),
+      id: Date.now(),
+      state: 0,
+      stake,
+      a,
+      b: null,
+      createdAt: now(),
+      deadline: 0,
+      revealed: [false, false],
+      moves: [null, null],
+      salts: [null, null],
+      stats: null,
+      winner: 255,
+      hpEnd: [0, 0],
+      rounds: 0,
+      ratingDelta: [0, 0],
+      mySide,
+      hasPlan: false,
+    };
+  }
+
+  private async settle(d: DuelInfo, timeout = false) {
+    let w: number;
+    if (timeout) {
+      w = d.revealed[0] && !d.revealed[1] ? 0 : !d.revealed[0] && d.revealed[1] ? 1 : 3;
+    } else {
+      const r = await replayDuel(d);
+      if (!r) return;
+      w = r.winner;
+      const sim = r.rounds[r.rounds.length - 1];
+      d.hpEnd = sim.hp;
+      d.rounds = r.rounds.length;
+    }
+    const pot = d.stake * 2;
+    const my = d.mySide;
+    if (my !== null) {
+      if (w === my) this.s.food += pot;
+      else if (w === 2 || w === 3) this.s.food += d.stake;
+    }
+    if (w <= 2 && d.b) {
+      const ra = this.rec(d.a.pet);
+      const rb = this.rec(d.b.pet);
+      const sa = (w === 0 ? 2 : w === 1 ? 0 : 1) as 0 | 1 | 2;
+      d.ratingDelta = [eloDelta(ra.rating, rb.rating, sa), eloDelta(rb.rating, ra.rating, (2 - sa) as 0 | 1 | 2)];
+      ra.rating = Math.max(100, ra.rating + d.ratingDelta[0]);
+      rb.rating = Math.max(100, rb.rating + d.ratingDelta[1]);
+      if (w === 2) {
+        ra.draws++;
+        rb.draws++;
+      } else {
+        (w === 0 ? ra : rb).wins++;
+        (w === 0 ? rb : ra).losses++;
+      }
+    }
+    d.winner = w <= 2 ? w : 255;
+    d.state = 2;
+  }
+
+  async duels(): Promise<DuelInfo[]> {
+    await this.tickGhosts();
+    return structuredClone(this.s.duels ?? []).map((d) => ({ ...d, hasPlan: d.mySide !== null && !!loadPlan(d.key, ME) }));
+  }
+
+  async record(pet: string): Promise<FighterRecord> {
+    return { ...this.rec(pet) };
+  }
+
+  private takeStake(stake: number) {
+    if (stake < 0 || stake > 1000) throw new Error("Ставка: от 0 до 1000 FOOD");
+    if (this.s.food < stake) throw new Error("Не хватает FOOD для ставки");
+    this.s.food -= stake;
+  }
+
+  async createDuel(pet: Pet, stake: number, moves: number[]): Promise<TxResult> {
+    const p = this.fresh(pet);
+    if (!p.hatched) throw new Error("Это ещё яйцо");
+    this.takeStake(stake);
+    const sig = await this.tx();
+    const d = this.blank(this.side(p, ME), stake, 0);
+    savePlan(d.key, ME, { moves, salt: randomSalt() });
+    this.s.duels = [d, ...(this.s.duels ?? [])];
+    this.save();
+    return { sig, message: "Вызов брошен, ждём соперника" };
+  }
+
+  async joinDuel(dd: DuelInfo, pet: Pet, moves: number[]): Promise<TxResult> {
+    const d = this.s.duels?.find((x) => x.key === dd.key);
+    if (!d || d.state !== 0) throw new Error("Дуэль уже не ждёт соперника");
+    const p = this.fresh(pet);
+    if (!p.hatched) throw new Error("Это ещё яйцо");
+    const foe = this.petOf(d.a.pet);
+    if (!foe) throw new Error("Соперник ушёл");
+    this.takeStake(d.stake);
+    const sig = await this.tx();
+    savePlan(d.key, ME, { moves, salt: randomSalt() });
+    d.b = this.side(p, ME);
+    d.mySide = 1;
+    d.stats = [this.stats(foe), this.stats(p)];
+    d.state = 1;
+    d.deadline = now() + DEMO_REVEAL;
+    this.ghostReveal(d, 0);
+    this.save();
+    return { sig, message: "Вызов принят! Раскройте ходы" };
+  }
+
+  async revealDuel(dd: DuelInfo): Promise<TxResult> {
+    const d = this.s.duels?.find((x) => x.key === dd.key);
+    if (!d || d.state !== 1 || d.mySide === null) throw new Error("Дуэль не в стадии раскрытия ходов");
+    if (now() > d.deadline) throw new Error("Время на раскрытие ходов вышло");
+    const plan = loadPlan(d.key, ME);
+    if (!plan) throw new Error("План этой дуэли не найден");
+    const sig = await this.tx();
+    d.revealed[d.mySide] = true;
+    d.moves[d.mySide] = plan.moves;
+    d.salts[d.mySide] = plan.salt;
+    if (d.revealed[0] && d.revealed[1]) await this.settle(d);
+    this.save();
+    return { sig, message: "Ходы раскрыты" };
+  }
+
+  async claimDuel(dd: DuelInfo): Promise<TxResult> {
+    const d = this.s.duels?.find((x) => x.key === dd.key);
+    if (!d || d.state !== 1) throw new Error("Дуэль не в стадии раскрытия ходов");
+    if (now() <= d.deadline) throw new Error("Время на раскрытие ещё не вышло");
+    const sig = await this.tx();
+    await this.settle(d, true);
+    this.save();
+    return { sig };
+  }
+
+  async cancelDuel(dd: DuelInfo): Promise<TxResult> {
+    const d = this.s.duels?.find((x) => x.key === dd.key);
+    if (!d || d.state !== 0 || d.mySide !== 0) throw new Error("Дуэль уже не ждёт соперника");
+    const sig = await this.tx();
+    this.s.food += d.stake;
+    this.s.duels = this.s.duels!.filter((x) => x !== d);
+    this.save();
+    return { sig, message: "Вызов отменён, ставка вернулась" };
   }
 }

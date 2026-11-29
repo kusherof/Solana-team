@@ -16,6 +16,7 @@ import {
 import idl from "../idl/glimmo.json";
 import type { Glimmo } from "../idl/glimmo";
 import { Backend, GameState, Params, Pet, TxResult, setClockOffset } from "./model";
+import { DuelInfo, DuelSide, FighterRecord, NEW_RECORD, PvpApi, commitOf, loadPlan, randomSalt, savePlan } from "./pvp";
 
 export const RPC_URL: string = import.meta.env.VITE_RPC_URL || "https://api.devnet.solana.com";
 export const PROGRAM_ID = new PublicKey((idl as any).address);
@@ -32,6 +33,11 @@ const petPda = (mint: PublicKey) => pda(Buffer.from("pet"), mint.toBuffer());
 const petAta = (mint: PublicKey, o: PublicKey) =>
   getAssociatedTokenAddressSync(mint, o, false, TOKEN_2022_PROGRAM_ID);
 const foodAta = (o: PublicKey) => getAssociatedTokenAddressSync(FOOD, o);
+const duelPda = (c: PublicKey, id: number) => pda(Buffer.from("duel"), c.toBuffer(), new BN(id).toArrayLike(Buffer, "le", 8));
+const escrowPda = (d: PublicKey) => pda(Buffer.from("escrow"), d.toBuffer());
+const fighterPda = (pet: PublicKey) => pda(Buffer.from("fighter"), pet.toBuffer());
+/** Окно раскрытия ходов в devnet: сутки. */
+const REVEAL_SECONDS = 86_400;
 
 const ERRORS: Record<string, string> = {};
 for (const e of (idl as any).errors ?? []) ERRORS[e.name] = e.msg;
@@ -86,7 +92,7 @@ const toPet = (key: PublicKey, a: any, tokenAccount?: string): Pet => ({
   form: a.form,
 });
 
-export class ChainBackend implements Backend {
+export class ChainBackend implements Backend, PvpApi {
   kind = "chain" as const;
   program: Program<Glimmo>;
   conn: Connection;
@@ -299,5 +305,142 @@ export class ChainBackend implements Backend {
         throw humanError(e);
       }
     }
+  }
+
+  // ---------- PvP ----------
+  async duels(): Promise<DuelInfo[]> {
+    const all = await this.program.account.duel.all();
+    const me = this.owner.toBase58();
+    const keep = all.filter((x) => x.account.state === 0 || x.account.challenger.equals(this.owner) || x.account.opponent.equals(this.owner));
+    const petKeys = [...new Set(keep.flatMap((x) => [x.account.petA.toBase58(), x.account.petB.toBase58()]))].filter((k) => k !== PublicKey.default.toBase58());
+    const pets = await this.program.account.pet.fetchMultiple(petKeys.map((k) => new PublicKey(k)));
+    const byKey = new Map(petKeys.map((k, i) => [k, pets[i]]));
+    const side = (pet: PublicKey, owner: PublicKey): DuelSide | null => {
+      const p: any = byKey.get(pet.toBase58());
+      if (!p) return null;
+      return { pet: pet.toBase58(), owner: owner.toBase58(), name: p.name, dna: Array.from(p.dna as number[]), level: p.level, form: p.form, hatched: p.hatched };
+    };
+    return keep
+      .map(({ publicKey, account: d }): DuelInfo | null => {
+        const a = side(d.petA, d.challenger);
+        if (!a) return null;
+        const mySide = d.challenger.equals(this.owner) ? 0 : d.opponent.equals(this.owner) ? 1 : null;
+        const joined = d.state >= 1;
+        return {
+          key: publicKey.toBase58(),
+          keyBytes: Array.from(publicKey.toBytes()),
+          id: d.id.toNumber(),
+          state: d.state,
+          stake: d.stake.toNumber(),
+          a,
+          b: joined ? side(d.petB, d.opponent) : null,
+          createdAt: d.createdAt.toNumber(),
+          deadline: d.deadline.toNumber(),
+          revealed: [d.revealedA, d.revealedB],
+          moves: [d.revealedA ? Array.from(d.movesA as number[]) : null, d.revealedB ? Array.from(d.movesB as number[]) : null],
+          salts: [d.revealedA ? Array.from(d.saltA as number[]) : null, d.revealedB ? Array.from(d.saltB as number[]) : null],
+          stats: joined ? ((d.stats as any[]).map((s) => ({ element: s.element, maxHp: s.maxHp, atk: s.atk, def: s.def })) as DuelInfo["stats"]) : null,
+          winner: d.winner,
+          hpEnd: d.hpEnd as [number, number],
+          rounds: d.rounds,
+          ratingDelta: d.ratingDelta as [number, number],
+          mySide,
+          hasPlan: !!loadPlan(publicKey.toBase58(), me),
+        };
+      })
+      .filter((x): x is DuelInfo => !!x)
+      .sort((x, y) => y.createdAt - x.createdAt);
+  }
+
+  async record(pet: string): Promise<FighterRecord> {
+    const f = await this.program.account.fighter.fetchNullable(fighterPda(new PublicKey(pet)));
+    return f ? { rating: f.rating, wins: f.wins, losses: f.losses, draws: f.draws } : NEW_RECORD;
+  }
+
+  async createDuel(pet: Pet, stake: number, moves: number[]): Promise<TxResult> {
+    const id = Date.now();
+    const duel = duelPda(this.owner, id);
+    const salt = randomSalt();
+    savePlan(duel.toBase58(), this.owner.toBase58(), { moves, salt });
+    const commit = await commitOf(moves, salt, this.owner.toBytes());
+    const pa = this.petAccs(pet);
+    return this.run(() =>
+      this.program.methods
+        .createDuel(new BN(id), new BN(stake), commit, new BN(REVEAL_SECONDS))
+        .accountsPartial({
+          challenger: this.owner,
+          config: CONFIG,
+          pet: pa.pet,
+          petToken: pa.petToken,
+          fighter: fighterPda(pa.pet),
+          duel,
+          escrow: escrowPda(duel),
+          foodMint: FOOD,
+          challengerFood: foodAta(this.owner),
+          tokenProgram: TOKEN_PROGRAM_ID,
+        })
+        .rpc()
+    );
+  }
+
+  async joinDuel(d: DuelInfo, pet: Pet, moves: number[]): Promise<TxResult> {
+    const duel = new PublicKey(d.key);
+    const salt = randomSalt();
+    savePlan(d.key, this.owner.toBase58(), { moves, salt });
+    const commit = await commitOf(moves, salt, this.owner.toBytes());
+    const pa = this.petAccs(pet);
+    return this.run(() =>
+      this.program.methods
+        .joinDuel(commit)
+        .accountsPartial({
+          opponent: this.owner,
+          config: CONFIG,
+          duel,
+          petA: new PublicKey(d.a.pet),
+          pet: pa.pet,
+          petToken: pa.petToken,
+          fighter: fighterPda(pa.pet),
+          escrow: escrowPda(duel),
+          opponentFood: foodAta(this.owner),
+          tokenProgram: TOKEN_PROGRAM_ID,
+        })
+        .rpc()
+    );
+  }
+
+  private settleAccs(d: DuelInfo) {
+    const duel = new PublicKey(d.key);
+    const challenger = new PublicKey(d.a.owner);
+    return {
+      player: this.owner,
+      duel,
+      fighterA: fighterPda(new PublicKey(d.a.pet)),
+      fighterB: fighterPda(new PublicKey(d.b!.pet)),
+      escrow: escrowPda(duel),
+      challengerFood: foodAta(challenger),
+      opponentFood: foodAta(new PublicKey(d.b!.owner)),
+      challenger,
+      tokenProgram: TOKEN_PROGRAM_ID,
+    };
+  }
+
+  async revealDuel(d: DuelInfo): Promise<TxResult> {
+    const plan = loadPlan(d.key, this.owner.toBase58());
+    if (!plan) throw new Error("План этой дуэли сохранён в другом браузере");
+    return this.run(() => this.program.methods.revealMoves(plan.moves, plan.salt).accountsPartial(this.settleAccs(d)).rpc());
+  }
+
+  claimDuel(d: DuelInfo): Promise<TxResult> {
+    return this.run(() => this.program.methods.claimTimeout().accountsPartial(this.settleAccs(d)).rpc());
+  }
+
+  cancelDuel(d: DuelInfo): Promise<TxResult> {
+    const duel = new PublicKey(d.key);
+    return this.run(() =>
+      this.program.methods
+        .cancelDuel()
+        .accountsPartial({ challenger: this.owner, duel, escrow: escrowPda(duel), challengerFood: foodAta(this.owner), tokenProgram: TOKEN_PROGRAM_ID })
+        .rpc()
+    );
   }
 }

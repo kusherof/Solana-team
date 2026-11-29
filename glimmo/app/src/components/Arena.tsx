@@ -4,8 +4,10 @@ import PetSvg from "./PetSvg";
 import { Params, Pet, stageOf } from "../game/model";
 import { Outfit } from "../game/extras";
 import { sfx } from "../game/sound";
-import { ELEMENTS, Fighter, MAX_ENERGY, MAX_ROUNDS, MOVE_ICONS, MOVE_NAMES, Move, RoundResult, SPECIAL_COST, botMove, elementMult, elo, isOver, makeFighter, resolveRound, winner } from "../game/battle";
+import { ELEMENTS, Fighter, MAX_ENERGY, MAX_ROUNDS, PVP_ROUNDS, MOVE_ICONS, MOVE_NAMES, Move, RoundResult, SPECIAL_COST, botMove, elementMult, elo, isOver, makeFighter, resolveRound, winner } from "../game/battle";
 import { Arena3D, webglOk } from "../game/arena3d";
+import { DuelInfo, PvpApi, replayDuel } from "../game/pvp";
+import Pvp from "./Pvp";
 
 export const BOTS = [
   { name: "Новичок", icon: "🌱", rating: 900, dLevel: -1, reward: 12, text: "Ходит наугад" },
@@ -25,7 +27,19 @@ type Props = {
   losses: number;
   onFinish: (o: DuelOutcome) => void;
   onBusy: (b: boolean) => void;
+  pvp: PvpApi | null;
+  food: number;
+  act: (label: string, f: () => Promise<import("../game/model").TxResult>) => Promise<void>;
 };
+
+type CastPet = { dna: number[]; stage: number; form: number; outfit?: Outfit };
+type Replay = { rounds: RoundResult[]; winner: 0 | 1 | 2; delta: number; stake: number; duel: DuelInfo };
+
+/** Повернуть раунд «зеркально», чтобы зритель всегда был слева. */
+function swapRound(r: RoundResult): RoundResult {
+  const sw = <T,>(x: [T, T]) => [x[1], x[0]] as [T, T];
+  return { ...r, moves: sw(r.moves), hits: sw(r.hits), fizzled: sw(r.fizzled), hp: sw(r.hp), energy: sw(r.energy) };
+}
 
 type Float = { id: number; text: string; cls: string; x: number; y: number };
 const BOT_NAMES = ["Искорка", "Мрак", "Пушок", "Комета", "Флюкс", "Ряска", "Тыква", "Нова", "Зефир", "Буря"];
@@ -50,7 +64,7 @@ function opponentFor(me: Pet, bot: number, pool: Pet[], params: Params, salt: nu
   };
 }
 
-export default function Arena({ pets, params, outfits, board, rating, wins, losses, onFinish, onBusy }: Props) {
+export default function Arena({ pets, params, outfits, board, rating, wins, losses, onFinish, onBusy, pvp, food, act }: Props) {
   const fighters = pets.filter((p) => p.hatched);
   const [mine, setMine] = useState<string | null>(fighters[0]?.key ?? null);
   const [bot, setBot] = useState(1);
@@ -77,6 +91,22 @@ export default function Arena({ pets, params, outfits, board, rating, wins, loss
   const [end, setEnd] = useState<{ w: 0 | 1 | 2; delta: number; reward: number } | null>(null);
   const [gl] = useState(webglOk);
   const [battle, setBattle] = useState(0);
+  const [cast, setCast] = useState<[CastPet, CastPet] | null>(null);
+  const [replay, setReplay] = useState<Replay | null>(null);
+  const [tab, setTab] = useState<"bot" | "pvp">(() => {
+    try {
+      return (localStorage.getItem("glimmo-arena-tab") as "bot" | "pvp") || "bot";
+    } catch {
+      return "bot";
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem("glimmo-arena-tab", tab);
+    } catch {
+      /* пусто */
+    }
+  }, [tab]);
 
   const float = (text: string, cls: string, x: number, y: number) => {
     const id = Date.now() + Math.random();
@@ -92,6 +122,11 @@ export default function Arena({ pets, params, outfits, board, rating, wins, loss
     const b = makeFighter(foe);
     fs.current = [a, b];
     hist.current = [];
+    setCast([
+      { dna: me.dna, stage: stageOf(me, params), form: me.form, outfit: outfits[me.key] },
+      { dna: foe.dna, stage: stageOf(foe, params), form: foe.form },
+    ]);
+    setReplay(null);
     setHud({ hp: [a.hp, b.hp], energy: [a.energy, b.energy] });
     setRound(0);
     setLine("Выберите приём. Соперник выбирает одновременно с вами.");
@@ -100,17 +135,13 @@ export default function Arena({ pets, params, outfits, board, rating, wins, loss
     setPhase("fight");
     setBattle((n) => n + 1);
     onBusy(true);
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   useEffect(() => {
-    if (phase === "pick" || !battle || !host.current || !me || !foe || !gl) return;
+    if (phase === "pick" || !battle || !host.current || !cast || !gl) return;
     const f = fs.current!;
-    const a = new Arena3D(
-      host.current,
-      { dna: me.dna, stage: stageOf(me, params), form: me.form, outfit: outfits[me.key], element: f[0].element },
-      { dna: foe.dna, stage: stageOf(foe, params), form: foe.form, element: f[1].element },
-      float,
-    );
+    const a = new Arena3D(host.current, { ...cast[0], element: f[0].element }, { ...cast[1], element: f[1].element }, float);
     arena.current = a;
     return () => {
       a.dispose();
@@ -120,6 +151,73 @@ export default function Arena({ pets, params, outfits, board, rating, wins, loss
   }, [battle, phase === "pick", gl]);
 
   useEffect(() => () => onBusy(false), [onBusy]);
+
+  // Повтор PvP-боя: раунды идут сами
+  useEffect(() => {
+    if (!replay || phase !== "fight" || !battle) return;
+    let stop = false;
+    (async () => {
+      await new Promise((ok) => setTimeout(ok, 900));
+      const f = fs.current!;
+      for (const r of replay.rounds) {
+        if (stop) return;
+        const energyBefore = hud0.current;
+        setShown([r.moves[0], r.moves[1]]);
+        setLine(r.text);
+        r.moves.forEach((x) => (x === 0 ? sfx.whoosh() : x === 1 ? sfx.shield() : sfx.magic()));
+        if (r.hits[0].length || r.hits[1].length) setTimeout(() => sfx.hit(), 420);
+        if (arena.current) await arena.current.play(r, [f[0].element, f[1].element], energyBefore);
+        else await new Promise((ok) => setTimeout(ok, 700));
+        if (stop) return;
+        hud0.current = r.energy;
+        setHud({ hp: r.hp, energy: r.energy });
+        setRound(r.round);
+        await new Promise((ok) => setTimeout(ok, 500));
+      }
+      if (stop) return;
+      const last = replay.rounds[replay.rounds.length - 1];
+      arena.current?.finish(replay.winner, last ? last.hp : [1, 1]);
+      setTimeout(() => (replay.winner === 0 ? sfx.win() : sfx.lose()), 300);
+      setTimeout(() => !stop && (setEnd({ w: replay.winner, delta: replay.delta, reward: 0 }), setPhase("done")), 1300);
+    })();
+    return () => {
+      stop = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [replay, battle]);
+  const hud0 = useRef<[number, number]>([1, 1]);
+
+  const watch = async (d: DuelInfo) => {
+    const r = await replayDuel(d);
+    if (!r || !d.b) return;
+    sfx.click();
+    const flip = d.mySide === 1;
+    let fighters = r.fighters;
+    let rounds = r.rounds;
+    let w = r.winner;
+    let sides = [d.a, d.b];
+    if (flip) {
+      fighters = [fighters[1], fighters[0]];
+      rounds = rounds.map(swapRound);
+      w = (w === 2 ? 2 : 1 - w) as 0 | 1 | 2;
+      sides = [d.b, d.a];
+    }
+    fs.current = [{ ...fighters[0] }, { ...fighters[1] }];
+    const myPets = new Set(pets.map((p) => p.key));
+    const stage = (lvl: number) => (lvl >= params.adultLevel ? 3 : lvl >= params.teenLevel ? 2 : 1);
+    setCast(sides.map((x) => ({ dna: x.dna, stage: stage(x.level), form: x.form, outfit: myPets.has(x.pet) ? outfits[x.pet] : undefined })) as [CastPet, CastPet]);
+    hud0.current = [1, 1];
+    setHud({ hp: [fighters[0].maxHp, fighters[1].maxHp], energy: [1, 1] });
+    setRound(0);
+    setLine(`PvP: ${sides[0].name} против ${sides[1].name}`);
+    setShown(null);
+    setEnd(null);
+    setReplay({ rounds, winner: w, delta: d.ratingDelta[flip ? 1 : 0], stake: d.stake, duel: d });
+    setPhase("fight");
+    setBattle((n) => n + 1);
+    onBusy(true);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
 
   const move = async (m: Move) => {
     const f = fs.current;
@@ -161,6 +259,7 @@ export default function Arena({ pets, params, outfits, board, rating, wins, loss
   const leave = () => {
     setPhase("pick");
     setEnd(null);
+    setReplay(null);
     setSalt((s) => s + 1);
     onBusy(false);
   };
@@ -183,9 +282,14 @@ export default function Arena({ pets, params, outfits, board, rating, wins, loss
         <div className="view-head">
           <h1>⚔️ Арена</h1>
           <p className="muted">Пошаговые 3D-дуэли: приём выбирается одновременно, как в «камень-ножницы-бумага».</p>
-          <div className="arena-rating">
-            <b>{rating}</b> рейтинг · {wins} побед · {losses} поражений
-          </div>
+        </div>
+        <div className="arena-tabs" role="tablist">
+          <button role="tab" aria-selected={tab === "bot"} className={tab === "bot" ? "on" : ""} onClick={() => (sfx.click(), setTab("bot"))}>
+            🤖 Тренировка
+          </button>
+          <button role="tab" aria-selected={tab === "pvp"} className={tab === "pvp" ? "on" : ""} onClick={() => (sfx.click(), setTab("pvp"))}>
+            ⚔️ PvP на ставку
+          </button>
         </div>
         <section className="panel">
           <h2>Ваш боец</h2>
@@ -208,7 +312,12 @@ export default function Arena({ pets, params, outfits, board, rating, wins, loss
             })}
           </div>
         </section>
+        {tab === "pvp" && pvp && <Pvp api={pvp} me={me} pets={fighters} params={params} outfits={outfits} food={food} act={act} onWatch={watch} />}
+        {tab === "bot" && (
         <section className="panel">
+          <div className="arena-rating">
+            <b>{rating}</b> очков тренировок · {wins} побед · {losses} поражений
+          </div>
           <div className="row-between">
             <h2>Соперник</h2>
             <button className="btn btn-ghost small" onClick={() => (sfx.click(), setSalt((s) => s + 1))}>
@@ -243,6 +352,7 @@ export default function Arena({ pets, params, outfits, board, rating, wins, loss
             ⚔️ В бой!
           </button>
         </section>
+        )}
         <section className="panel rules">
           <h2>Как побеждать</h2>
           <div className="rps">
@@ -295,15 +405,14 @@ export default function Arena({ pets, params, outfits, board, rating, wins, loss
         <div className="arena-canvas" ref={host}>
           {!gl && (
             <div className="arena-flat">
-              <PetSvg dna={me.dna} stage={stageOf(me, params)} form={me.form} outfit={outfits[me.key]} size={150} />
-              <PetSvg dna={foe!.dna} stage={stageOf(foe!, params)} form={foe!.form} size={150} />
+              {cast?.map((c, i) => <PetSvg key={i} dna={c.dna} stage={c.stage} form={c.form} outfit={c.outfit} size={150} />)}
             </div>
           )}
         </div>
         <div className="arena-hud">
           {card(0)}
           <div className="round-chip">
-            Раунд {Math.min(round + 1, MAX_ROUNDS)}/{MAX_ROUNDS}
+            Раунд {Math.min(round + 1, replay ? PVP_ROUNDS : MAX_ROUNDS)}/{replay ? PVP_ROUNDS : MAX_ROUNDS}
           </div>
           {card(1)}
         </div>
@@ -323,29 +432,56 @@ export default function Arena({ pets, params, outfits, board, rating, wins, loss
         {end && (
           <div className="arena-end">
             <div className={`end-card ${end.w === 0 ? "win" : end.w === 1 ? "lose" : "draw"}`}>
+              {replay && <span className="bot-tag">PvP-дуэль</span>}
               <h2>{end.w === 0 ? "Победа!" : end.w === 1 ? "Поражение" : "Ничья"}</h2>
               <p>
-                {end.w === 0 ? `${me.name} одолел соперника ${foe!.name}.` : end.w === 1 ? `${foe!.name} оказался сильнее. Попробуйте другую тактику.` : "Силы равны."}
+                {end.w === 0 ? `${f[0].name} побеждает в схватке с ${f[1].name}!` : end.w === 1 ? `В этот раз сильнее ${f[1].name}. Попробуйте другую тактику.` : "Силы равны."}
               </p>
               <div className="end-rewards">
-                <span>+{end.reward} 💎</span>
+                {replay ? (
+                  <span>{end.w === 0 ? `+${replay.stake * 2}` : end.w === 2 ? `+${replay.stake}` : "0"} 🍖</span>
+                ) : (
+                  <span>+{end.reward} 💎</span>
+                )}
                 <span className={end.delta >= 0 ? "good" : "bad"}>
                   {end.delta >= 0 ? "+" : ""}
                   {end.delta} рейтинга
                 </span>
               </div>
               <div className="end-actions">
-                <button className="btn btn-play" onClick={start}>
-                  ↻ Реванш
-                </button>
+                {replay ? (
+                  <button className="btn btn-play" onClick={() => watch(replay.duel)}>
+                    ↻ Смотреть ещё раз
+                  </button>
+                ) : (
+                  <button className="btn btn-play" onClick={start}>
+                    ↻ Реванш
+                  </button>
+                )}
                 <button className="btn btn-ghost" onClick={leave}>
-                  К выбору
+                  {replay ? "К дуэлям" : "К выбору"}
                 </button>
               </div>
             </div>
           </div>
         )}
       </div>
+      {replay ? (
+        <div className="replay-plans">
+          {[0, 1].map((i) => (
+            <div key={i} className="replay-plan">
+              <b>{f[i].name}</b>
+              <span>
+                {replay.rounds.map((r, k) => (
+                  <i key={k} className={k < round ? "done" : ""}>
+                    {MOVE_ICONS[r.moves[i]]}
+                  </i>
+                ))}
+              </span>
+            </div>
+          ))}
+        </div>
+      ) : (
       <div className="moves">
         {([0, 1, 2] as Move[]).map((m) => (
           <button key={m} className={`move-btn m${m}`} disabled={busy || !!end || (m === 2 && myEnergy < SPECIAL_COST)} onClick={() => move(m)}>
@@ -355,9 +491,10 @@ export default function Arena({ pets, params, outfits, board, rating, wins, loss
           </button>
         ))}
       </div>
+      )}
       {!end && (
         <button className="btn btn-ghost small arena-quit" onClick={leave}>
-          Сдаться и выйти
+          {replay ? "Пропустить повтор" : "Сдаться и выйти"}
         </button>
       )}
     </main>
