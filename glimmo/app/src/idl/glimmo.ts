@@ -475,6 +475,87 @@ export type Glimmo = {
       ]
     },
     {
+      "name": "cancelDuel",
+      "docs": [
+        "PvP: отменить вызов, пока его никто не принял. Ставка возвращается."
+      ],
+      "discriminator": [
+        83,
+        124,
+        224,
+        237,
+        235,
+        44,
+        38,
+        57
+      ],
+      "accounts": [
+        {
+          "name": "challenger",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "duel",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  117,
+                  101,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "challenger"
+              },
+              {
+                "kind": "account",
+                "path": "duel.id",
+                "account": "duel"
+              }
+            ]
+          }
+        },
+        {
+          "name": "escrow",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  115,
+                  99,
+                  114,
+                  111,
+                  119
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "duel"
+              }
+            ]
+          }
+        },
+        {
+          "name": "challengerFood",
+          "writable": true
+        },
+        {
+          "name": "tokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "claimFood",
       "docs": [
         "Получить порцию еды FOOD из «кормушки» (не чаще, чем раз в food_cooldown)."
@@ -624,6 +705,319 @@ export type Glimmo = {
         }
       ],
       "args": []
+    },
+    {
+      "name": "claimTimeout",
+      "docs": [
+        "PvP: соперник не раскрыл ходы вовремя — победа тому, кто раскрыл."
+      ],
+      "discriminator": [
+        130,
+        234,
+        45,
+        53,
+        120,
+        90,
+        86,
+        178
+      ],
+      "accounts": [
+        {
+          "name": "player",
+          "signer": true
+        },
+        {
+          "name": "duel",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  117,
+                  101,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "duel.challenger",
+                "account": "duel"
+              },
+              {
+                "kind": "account",
+                "path": "duel.id",
+                "account": "duel"
+              }
+            ]
+          }
+        },
+        {
+          "name": "fighterA",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  105,
+                  103,
+                  104,
+                  116,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "duel.pet_a",
+                "account": "duel"
+              }
+            ]
+          }
+        },
+        {
+          "name": "fighterB",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  105,
+                  103,
+                  104,
+                  116,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "duel.pet_b",
+                "account": "duel"
+              }
+            ]
+          }
+        },
+        {
+          "name": "escrow",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  115,
+                  99,
+                  114,
+                  111,
+                  119
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "duel"
+              }
+            ]
+          }
+        },
+        {
+          "name": "challengerFood",
+          "writable": true
+        },
+        {
+          "name": "opponentFood",
+          "writable": true
+        },
+        {
+          "name": "challenger",
+          "writable": true
+        },
+        {
+          "name": "tokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "createDuel",
+      "docs": [
+        "PvP: вызвать на дуэль. Ставка FOOD уходит на escrow, план ходов спрятан в хеше."
+      ],
+      "discriminator": [
+        49,
+        28,
+        93,
+        11,
+        75,
+        242,
+        69,
+        165
+      ],
+      "accounts": [
+        {
+          "name": "challenger",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "pet",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "pet.mint",
+                "account": "pet"
+              }
+            ]
+          }
+        },
+        {
+          "name": "petToken"
+        },
+        {
+          "name": "fighter",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  105,
+                  103,
+                  104,
+                  116,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "pet"
+              }
+            ]
+          }
+        },
+        {
+          "name": "duel",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  117,
+                  101,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "challenger"
+              },
+              {
+                "kind": "arg",
+                "path": "id"
+              }
+            ]
+          }
+        },
+        {
+          "name": "escrow",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  115,
+                  99,
+                  114,
+                  111,
+                  119
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "duel"
+              }
+            ]
+          }
+        },
+        {
+          "name": "foodMint"
+        },
+        {
+          "name": "challengerFood",
+          "writable": true
+        },
+        {
+          "name": "tokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "systemProgram",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "id",
+          "type": "u64"
+        },
+        {
+          "name": "stake",
+          "type": "u64"
+        },
+        {
+          "name": "commit",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "revealSeconds",
+          "type": "i64"
+        }
+      ]
     },
     {
       "name": "feed",
@@ -906,6 +1300,173 @@ export type Glimmo = {
       ]
     },
     {
+      "name": "joinDuel",
+      "docs": [
+        "PvP: принять вызов своим питомцем, внести такую же ставку и загадать свой план."
+      ],
+      "discriminator": [
+        7,
+        247,
+        76,
+        103,
+        101,
+        139,
+        254,
+        61
+      ],
+      "accounts": [
+        {
+          "name": "opponent",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "duel",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  117,
+                  101,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "duel.challenger",
+                "account": "duel"
+              },
+              {
+                "kind": "account",
+                "path": "duel.id",
+                "account": "duel"
+              }
+            ]
+          }
+        },
+        {
+          "name": "petA",
+          "docs": [
+            "Питомец вызвавшего: нужен для слепка его силы."
+          ]
+        },
+        {
+          "name": "pet",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "pet.mint",
+                "account": "pet"
+              }
+            ]
+          }
+        },
+        {
+          "name": "petToken"
+        },
+        {
+          "name": "fighter",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  105,
+                  103,
+                  104,
+                  116,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "pet"
+              }
+            ]
+          }
+        },
+        {
+          "name": "escrow",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  115,
+                  99,
+                  114,
+                  111,
+                  119
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "duel"
+              }
+            ]
+          }
+        },
+        {
+          "name": "opponentFood",
+          "writable": true
+        },
+        {
+          "name": "tokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "systemProgram",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "commit",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        }
+      ]
+    },
+    {
       "name": "play",
       "docs": [
         "Поиграть с питомцем: настроение и опыт растут, сытость немного падает."
@@ -1058,6 +1619,165 @@ export type Glimmo = {
       ]
     },
     {
+      "name": "revealMoves",
+      "docs": [
+        "PvP: раскрыть свои ходы. Когда раскрыты оба плана, программа проводит бой,",
+        "отдаёт банк победителю и меняет рейтинг."
+      ],
+      "discriminator": [
+        116,
+        70,
+        94,
+        255,
+        254,
+        108,
+        89,
+        58
+      ],
+      "accounts": [
+        {
+          "name": "player",
+          "signer": true
+        },
+        {
+          "name": "duel",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  117,
+                  101,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "duel.challenger",
+                "account": "duel"
+              },
+              {
+                "kind": "account",
+                "path": "duel.id",
+                "account": "duel"
+              }
+            ]
+          }
+        },
+        {
+          "name": "fighterA",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  105,
+                  103,
+                  104,
+                  116,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "duel.pet_a",
+                "account": "duel"
+              }
+            ]
+          }
+        },
+        {
+          "name": "fighterB",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  105,
+                  103,
+                  104,
+                  116,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "duel.pet_b",
+                "account": "duel"
+              }
+            ]
+          }
+        },
+        {
+          "name": "escrow",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  115,
+                  99,
+                  114,
+                  111,
+                  119
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "duel"
+              }
+            ]
+          }
+        },
+        {
+          "name": "challengerFood",
+          "writable": true
+        },
+        {
+          "name": "opponentFood",
+          "writable": true
+        },
+        {
+          "name": "challenger",
+          "writable": true
+        },
+        {
+          "name": "tokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": [
+        {
+          "name": "moves",
+          "type": {
+            "array": [
+              "u8",
+              8
+            ]
+          }
+        },
+        {
+          "name": "salt",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        }
+      ]
+    },
+    {
       "name": "updateParams",
       "docs": [
         "Изменить параметры игры (цены, таймеры). Только администратор."
@@ -1202,6 +1922,32 @@ export type Glimmo = {
       ]
     },
     {
+      "name": "duel",
+      "discriminator": [
+        126,
+        229,
+        210,
+        60,
+        177,
+        135,
+        124,
+        224
+      ]
+    },
+    {
+      "name": "fighter",
+      "discriminator": [
+        24,
+        221,
+        27,
+        113,
+        60,
+        210,
+        101,
+        211
+      ]
+    },
+    {
       "name": "pet",
       "discriminator": [
         180,
@@ -1253,6 +1999,45 @@ export type Glimmo = {
         35,
         63,
         53
+      ]
+    },
+    {
+      "name": "duelCreated",
+      "discriminator": [
+        137,
+        77,
+        22,
+        196,
+        90,
+        147,
+        23,
+        37
+      ]
+    },
+    {
+      "name": "duelFinished",
+      "discriminator": [
+        127,
+        102,
+        161,
+        129,
+        33,
+        105,
+        117,
+        116
+      ]
+    },
+    {
+      "name": "duelJoined",
+      "discriminator": [
+        44,
+        42,
+        14,
+        246,
+        9,
+        32,
+        169,
+        167
       ]
     },
     {
@@ -1331,6 +2116,19 @@ export type Glimmo = {
         112,
         1,
         22
+      ]
+    },
+    {
+      "name": "movesRevealed",
+      "discriminator": [
+        113,
+        101,
+        153,
+        207,
+        99,
+        227,
+        9,
+        207
       ]
     },
     {
@@ -1465,6 +2263,56 @@ export type Glimmo = {
       "code": 6020,
       "name": "overflow",
       "msg": "Арифметическое переполнение"
+    },
+    {
+      "code": 6021,
+      "name": "badDuelParams",
+      "msg": "Ставка: от 0 до 1000 FOOD, окно раскрытия от 5 секунд до недели"
+    },
+    {
+      "code": 6022,
+      "name": "duelNotOpen",
+      "msg": "Дуэль уже не ждёт соперника"
+    },
+    {
+      "code": 6023,
+      "name": "duelNotJoined",
+      "msg": "Дуэль не в стадии раскрытия ходов"
+    },
+    {
+      "code": 6024,
+      "name": "ownDuel",
+      "msg": "Нельзя драться с самим собой"
+    },
+    {
+      "code": 6025,
+      "name": "notInDuel",
+      "msg": "Вы не участник этой дуэли"
+    },
+    {
+      "code": 6026,
+      "name": "badMove",
+      "msg": "Ход: 0 — удар, 1 — защита, 2 — стихия"
+    },
+    {
+      "code": 6027,
+      "name": "badReveal",
+      "msg": "Ходы и соль не совпадают с тем, что вы загадали"
+    },
+    {
+      "code": 6028,
+      "name": "alreadyRevealed",
+      "msg": "Ходы уже раскрыты"
+    },
+    {
+      "code": 6029,
+      "name": "revealClosed",
+      "msg": "Время на раскрытие ходов вышло"
+    },
+    {
+      "code": 6030,
+      "name": "revealOpen",
+      "msg": "Время на раскрытие ещё не вышло"
     }
   ],
   "types": [
@@ -1561,6 +2409,272 @@ export type Glimmo = {
       }
     },
     {
+      "name": "duel",
+      "docs": [
+        "PvP-дуэль: оба игрока заранее загадывают план из 8 ходов (commit),",
+        "потом раскрывают его (reveal), и программа сама проводит бой."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "id",
+            "type": "u64"
+          },
+          {
+            "name": "challenger",
+            "type": "pubkey"
+          },
+          {
+            "name": "opponent",
+            "type": "pubkey"
+          },
+          {
+            "name": "petA",
+            "type": "pubkey"
+          },
+          {
+            "name": "petB",
+            "type": "pubkey"
+          },
+          {
+            "name": "stake",
+            "docs": [
+              "Ставка FOOD каждого игрока, лежит на escrow-счёте дуэли."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "state",
+            "type": "u8"
+          },
+          {
+            "name": "commitA",
+            "docs": [
+              "sha256(ходы || соль || кошелёк игрока)"
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "commitB",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "movesA",
+            "type": {
+              "array": [
+                "u8",
+                8
+              ]
+            }
+          },
+          {
+            "name": "movesB",
+            "type": {
+              "array": [
+                "u8",
+                8
+              ]
+            }
+          },
+          {
+            "name": "saltA",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "saltB",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "revealedA",
+            "type": "bool"
+          },
+          {
+            "name": "revealedB",
+            "type": "bool"
+          },
+          {
+            "name": "stats",
+            "docs": [
+              "Слепки бойцов на момент, когда соперник принял вызов."
+            ],
+            "type": {
+              "array": [
+                {
+                  "defined": {
+                    "name": "fighterStats"
+                  }
+                },
+                2
+              ]
+            }
+          },
+          {
+            "name": "createdAt",
+            "type": "i64"
+          },
+          {
+            "name": "revealSeconds",
+            "type": "i64"
+          },
+          {
+            "name": "deadline",
+            "type": "i64"
+          },
+          {
+            "name": "winner",
+            "type": "u8"
+          },
+          {
+            "name": "hpEnd",
+            "type": {
+              "array": [
+                "u16",
+                2
+              ]
+            }
+          },
+          {
+            "name": "rounds",
+            "type": "u8"
+          },
+          {
+            "name": "ratingDelta",
+            "type": {
+              "array": [
+                "i16",
+                2
+              ]
+            }
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "escrowBump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "duelCreated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "duel",
+            "type": "pubkey"
+          },
+          {
+            "name": "challenger",
+            "type": "pubkey"
+          },
+          {
+            "name": "pet",
+            "type": "pubkey"
+          },
+          {
+            "name": "stake",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "duelFinished",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "duel",
+            "type": "pubkey"
+          },
+          {
+            "name": "winner",
+            "docs": [
+              "0 — победил вызвавший, 1 — принявший вызов, 2 — ничья"
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "hp",
+            "type": {
+              "array": [
+                "u16",
+                2
+              ]
+            }
+          },
+          {
+            "name": "rounds",
+            "type": "u8"
+          },
+          {
+            "name": "ratingDelta",
+            "type": {
+              "array": [
+                "i16",
+                2
+              ]
+            }
+          },
+          {
+            "name": "forfeit",
+            "docs": [
+              "true — соперник не раскрыл ходы вовремя"
+            ],
+            "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "duelJoined",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "duel",
+            "type": "pubkey"
+          },
+          {
+            "name": "opponent",
+            "type": "pubkey"
+          },
+          {
+            "name": "pet",
+            "type": "pubkey"
+          },
+          {
+            "name": "deadline",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
       "name": "eggAdopted",
       "type": {
         "kind": "struct",
@@ -1628,6 +2742,69 @@ export type Glimmo = {
           {
             "name": "mood",
             "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "fighter",
+      "docs": [
+        "Боевая карточка питомца: рейтинг Эло и счёт дуэлей.",
+        "Отдельный PDA, чтобы не менять раскладку Pet."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "pet",
+            "type": "pubkey"
+          },
+          {
+            "name": "rating",
+            "type": "u16"
+          },
+          {
+            "name": "wins",
+            "type": "u32"
+          },
+          {
+            "name": "losses",
+            "type": "u32"
+          },
+          {
+            "name": "draws",
+            "type": "u32"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "fighterStats",
+      "docs": [
+        "Слепок бойца на момент начала дуэли."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "element",
+            "type": "u8"
+          },
+          {
+            "name": "maxHp",
+            "type": "u16"
+          },
+          {
+            "name": "atk",
+            "type": "u16"
+          },
+          {
+            "name": "def",
+            "type": "u16"
           }
         ]
       }
@@ -1795,6 +2972,31 @@ export type Glimmo = {
           {
             "name": "level",
             "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "movesRevealed",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "duel",
+            "type": "pubkey"
+          },
+          {
+            "name": "player",
+            "type": "pubkey"
+          },
+          {
+            "name": "moves",
+            "type": {
+              "array": [
+                "u8",
+                8
+              ]
+            }
           }
         ]
       }

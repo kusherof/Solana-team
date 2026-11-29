@@ -109,7 +109,8 @@ fn check_parent(pet: &mut Pet, now: i64, p: &GameParams) -> Result<()> {
     require!(pet.satiety >= MIN_SATIETY_TO_BREED, GlimmoError::TooHungry);
     require!(pet.mood >= MIN_MOOD_TO_BREED, GlimmoError::TooSad);
     require!(
-        pet.last_breed == 0 || now - pet.last_breed >= breed_cooldown(p, pet.children.saturating_sub(1)),
+        pet.last_breed == 0
+            || now - pet.last_breed >= breed_cooldown(p, pet.children.saturating_sub(1)),
         GlimmoError::BreedCooldown
     );
     Ok(())
@@ -135,14 +136,21 @@ pub fn breed(ctx: Context<Breed>, name: String) -> Result<()> {
         let a = &ctx.accounts.parent_a;
         let b = &ctx.accounts.parent_b;
         require!(
-            a.parent_a != b_key && a.parent_b != b_key && b.parent_a != a_key && b.parent_b != a_key,
+            a.parent_a != b_key
+                && a.parent_b != b_key
+                && b.parent_a != a_key
+                && b.parent_b != a_key,
             GlimmoError::Related
         );
     }
     check_parent(&mut ctx.accounts.parent_a, now, &params)?;
     check_parent(&mut ctx.accounts.parent_b, now, &params)?;
 
-    let cost = breed_cost(&params, ctx.accounts.parent_a.children, ctx.accounts.parent_b.children);
+    let cost = breed_cost(
+        &params,
+        ctx.accounts.parent_a.children,
+        ctx.accounts.parent_b.children,
+    );
     if cost > 0 {
         token::burn(
             CpiContext::new(

@@ -7,6 +7,7 @@
 
 use anchor_lang::prelude::*;
 
+pub mod battle;
 pub mod constants;
 pub mod errors;
 pub mod events;
@@ -73,5 +74,37 @@ pub mod glimmo {
     /// с генами от обоих родителей и шансом мутации.
     pub fn breed(ctx: Context<Breed>, name: String) -> Result<()> {
         instructions::breed::breed(ctx, name)
+    }
+
+    /// PvP: вызвать на дуэль. Ставка FOOD уходит на escrow, план ходов спрятан в хеше.
+    pub fn create_duel(
+        ctx: Context<CreateDuel>,
+        id: u64,
+        stake: u64,
+        commit: [u8; 32],
+        reveal_seconds: i64,
+    ) -> Result<()> {
+        instructions::duel::create_duel(ctx, id, stake, commit, reveal_seconds)
+    }
+
+    /// PvP: принять вызов своим питомцем, внести такую же ставку и загадать свой план.
+    pub fn join_duel(ctx: Context<JoinDuel>, commit: [u8; 32]) -> Result<()> {
+        instructions::duel::join_duel(ctx, commit)
+    }
+
+    /// PvP: раскрыть свои ходы. Когда раскрыты оба плана, программа проводит бой,
+    /// отдаёт банк победителю и меняет рейтинг.
+    pub fn reveal_moves(ctx: Context<Settle>, moves: [u8; 8], salt: [u8; 32]) -> Result<()> {
+        instructions::duel::reveal_moves(ctx, moves, salt)
+    }
+
+    /// PvP: соперник не раскрыл ходы вовремя — победа тому, кто раскрыл.
+    pub fn claim_timeout(ctx: Context<Settle>) -> Result<()> {
+        instructions::duel::claim_timeout(ctx)
+    }
+
+    /// PvP: отменить вызов, пока его никто не принял. Ставка возвращается.
+    pub fn cancel_duel(ctx: Context<CancelDuel>) -> Result<()> {
+        instructions::duel::cancel_duel(ctx)
     }
 }

@@ -79,6 +79,60 @@ pub struct Player {
     pub bump: u8,
 }
 
+/// Боевая карточка питомца: рейтинг Эло и счёт дуэлей.
+/// Отдельный PDA, чтобы не менять раскладку Pet.
+#[account]
+#[derive(InitSpace)]
+pub struct Fighter {
+    pub pet: Pubkey,
+    pub rating: u16,
+    pub wins: u32,
+    pub losses: u32,
+    pub draws: u32,
+    pub bump: u8,
+}
+
+pub const DUEL_OPEN: u8 = 0;
+pub const DUEL_JOINED: u8 = 1;
+pub const DUEL_DONE: u8 = 2;
+pub const DUEL_CANCELLED: u8 = 3;
+pub const NO_WINNER: u8 = 255;
+
+/// PvP-дуэль: оба игрока заранее загадывают план из 8 ходов (commit),
+/// потом раскрывают его (reveal), и программа сама проводит бой.
+#[account]
+#[derive(InitSpace)]
+pub struct Duel {
+    pub id: u64,
+    pub challenger: Pubkey,
+    pub opponent: Pubkey,
+    pub pet_a: Pubkey,
+    pub pet_b: Pubkey,
+    /// Ставка FOOD каждого игрока, лежит на escrow-счёте дуэли.
+    pub stake: u64,
+    pub state: u8,
+    /// sha256(ходы || соль || кошелёк игрока)
+    pub commit_a: [u8; 32],
+    pub commit_b: [u8; 32],
+    pub moves_a: [u8; 8],
+    pub moves_b: [u8; 8],
+    pub salt_a: [u8; 32],
+    pub salt_b: [u8; 32],
+    pub revealed_a: bool,
+    pub revealed_b: bool,
+    /// Слепки бойцов на момент, когда соперник принял вызов.
+    pub stats: [crate::battle::FighterStats; 2],
+    pub created_at: i64,
+    pub reveal_seconds: i64,
+    pub deadline: i64,
+    pub winner: u8,
+    pub hp_end: [u16; 2],
+    pub rounds: u8,
+    pub rating_delta: [i16; 2],
+    pub bump: u8,
+    pub escrow_bump: u8,
+}
+
 /// Стадия жизни питомца.
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Stage {
@@ -188,7 +242,9 @@ impl Pet {
             self.bond = self.bond.saturating_add(BOND_PER_NEW_DAY);
         } else if period == self.last_care_period + 1 {
             self.streak = self.streak.saturating_add(1);
-            self.bond = self.bond.saturating_add(BOND_PER_NEW_DAY + (self.streak as u32) / 3);
+            self.bond = self
+                .bond
+                .saturating_add(BOND_PER_NEW_DAY + (self.streak as u32) / 3);
         }
         self.last_care_period = period;
         self.bond = self.bond.saturating_add(1);

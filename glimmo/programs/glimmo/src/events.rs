@@ -76,3 +76,38 @@ pub struct CareStreak {
     pub streak: u16,
     pub bond: u32,
 }
+
+#[event]
+pub struct DuelCreated {
+    pub duel: Pubkey,
+    pub challenger: Pubkey,
+    pub pet: Pubkey,
+    pub stake: u64,
+}
+
+#[event]
+pub struct DuelJoined {
+    pub duel: Pubkey,
+    pub opponent: Pubkey,
+    pub pet: Pubkey,
+    pub deadline: i64,
+}
+
+#[event]
+pub struct MovesRevealed {
+    pub duel: Pubkey,
+    pub player: Pubkey,
+    pub moves: [u8; 8],
+}
+
+#[event]
+pub struct DuelFinished {
+    pub duel: Pubkey,
+    /// 0 — победил вызвавший, 1 — принявший вызов, 2 — ничья
+    pub winner: u8,
+    pub hp: [u16; 2],
+    pub rounds: u8,
+    pub rating_delta: [i16; 2],
+    /// true — соперник не раскрыл ходы вовремя
+    pub forfeit: bool,
+}

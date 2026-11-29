@@ -42,3 +42,14 @@ pub const HATCH_MOOD: u8 = 80;
 pub const NFT_SYMBOL: &str = "GLIM";
 pub const NFT_URI: &str =
     "https://raw.githubusercontent.com/kusherof/Solana-team/main/glimmo/app/public/nft/glimmo.json";
+
+pub const FIGHTER_SEED: &[u8] = b"fighter";
+pub const DUEL_SEED: &[u8] = b"duel";
+pub const ESCROW_SEED: &[u8] = b"escrow";
+/// Стартовый рейтинг Эло.
+pub const START_RATING: u16 = 1000;
+/// Максимальная ставка FOOD в дуэли.
+pub const MAX_STAKE: u64 = 1_000;
+/// Окно раскрытия ходов: от 5 секунд (для тестов) до недели.
+pub const MIN_REVEAL_SECONDS: i64 = 5;
+pub const MAX_REVEAL_SECONDS: i64 = 7 * 86_400;

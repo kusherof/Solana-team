@@ -1,5 +1,6 @@
-// Правила дуэли. Одинаковы для боя с ботом и для PvP в программе
-// (programs/glimmo/src/battle.rs повторяет эти формулы в целых числах).
+// Правила дуэли. Одинаковы для боя с ботом и для PvP в программе:
+// programs/glimmo/src/battle.rs повторяет эти формулы байт в байт
+// (только целые числа, поэтому везде Math.floor).
 //
 // Ходы выбираются одновременно, как в «камень-ножницы-бумага»:
 //   Защита отражает Удар, Стихия пробивает Защиту, Удар сбивает Стихию.
@@ -31,7 +32,7 @@ export function elementMult(a: Element, b: Element): number {
 
 export function makeFighter(p: Pick<Pet, "name" | "dna" | "level" | "bond" | "mood" | "form">): Fighter {
   const level = Math.min(p.level, 30);
-  const maxHp = 60 + level * 6 + Math.min(p.bond, 80) / 4 | 0;
+  const maxHp = 60 + level * 6 + Math.floor(Math.min(p.bond, 80) / 4);
   // Хорошее настроение и «сияющий» облик дают прибавку к атаке
   const atk = Math.floor(((10 + level * 2 + (p.dna[11] % 6)) * (90 + Math.floor(p.mood / 10) + (p.form === 1 ? 5 : 0))) / 100);
   const def = 5 + level + (p.dna[12] % 5);
@@ -65,7 +66,7 @@ export function resolveRound(f: [Fighter, Fighter], moves: [Move, Move], rnd: nu
   for (const i of [0, 1] as const) if (m[i] === 2) f[i].energy -= SPECIAL_COST;
 
   const base = (x: Fighter, y: Fighter) => Math.max(3, x.atk - Math.floor(y.def / 2));
-  const roll = (i: 0 | 1) => 90 + (((rnd >> (i * 4)) & 15) * 20) / 15; // 90..110 %
+  const roll = (i: 0 | 1) => 90 + Math.floor((((rnd >> (i * 4)) & 15) * 20) / 15); // 90..110 %
   const crit = (i: 0 | 1) => ((rnd >> (i * 4)) & 15) === 15;
   const hits: [Hit[], Hit[]] = [[], []];
   const deal = (from: 0 | 1, pct: number, kind: Hit["kind"]) => {
@@ -77,7 +78,7 @@ export function resolveRound(f: [Fighter, Fighter], moves: [Move, Move], rnd: nu
     d = Math.max(1, d);
     hits[1 - from].push({ dmg: d, kind, crit: c });
   };
-  const special = (i: 0 | 1) => (150 * elementMult(f[i].element, f[1 - i].element)) / 100;
+  const special = (i: 0 | 1) => Math.floor((150 * elementMult(f[i].element, f[1 - i].element)) / 100);
 
   const [ma, mb] = m;
   let text = "";
@@ -103,7 +104,7 @@ export function resolveRound(f: [Fighter, Fighter], moves: [Move, Move], rnd: nu
         deal(i, 40, "counter");
         text = `${f[i].name} отразил удар и контратаковал!`;
       } else if (mi === 2 && mj === 1) {
-        deal(i, (special(i) * 115) / 100, "special");
+        deal(i, Math.floor((special(i) * 115) / 100), "special");
         text = `${f[i].name} пробил защиту стихией!`;
       } else if (mi === 0 && mj === 2) {
         deal(i, 120, "strike");
@@ -158,4 +159,17 @@ export function botMove(me: Fighter, foe: Fighter, history: RoundResult[], level
 export function elo(ra: number, rb: number, scoreA: number): number {
   const ea = 1 / (1 + 10 ** ((rb - ra) / 400));
   return Math.round(ra + 32 * (scoreA - ea));
+}
+
+/** PvP: сколько раундов в заранее заданном плане и как из двух солей получить кубики. */
+export const PVP_ROUNDS = 8;
+
+/** PvP: весь бой по двум заранее заданным планам. Кубик раунда r — rnd[r]. Повторяет simulate() в battle.rs. */
+export function simulatePvp(f: [Fighter, Fighter], plans: [number[], number[]], rnd: ArrayLike<number>): RoundResult[] {
+  const out: RoundResult[] = [];
+  for (let r = 0; r < PVP_ROUNDS; r++) {
+    out.push(resolveRound(f, [plans[0][r] as Move, plans[1][r] as Move], rnd[r], r + 1));
+    if (f[0].hp <= 0 || f[1].hp <= 0) break;
+  }
+  return out;
 }

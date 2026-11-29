@@ -16,7 +16,10 @@ pub fn grant_xp(pet: &mut Pet, pet_key: Pubkey, base_xp: u32, params: &GameParam
     let xp = base_xp.saturating_mul(pet.xp_multiplier()) / 100;
     let before = pet.stage(params);
     for level in pet.add_xp(xp, params) {
-        emit!(LevelUp { pet: pet_key, level });
+        emit!(LevelUp {
+            pet: pet_key,
+            level
+        });
     }
     let after = pet.stage(params);
     if after != before {
@@ -92,10 +95,17 @@ pub fn hatch(ctx: Context<Hatch>) -> Result<()> {
     let key = ctx.accounts.pet.key();
     let pet = &mut ctx.accounts.pet;
     require!(!pet.hatched, GlimmoError::AlreadyHatched);
-    require!(now >= pet.hatch_at && clock.slot > pet.seed_slot, GlimmoError::EggNotReady);
+    require!(
+        now >= pet.hatch_at && clock.slot > pet.seed_slot,
+        GlimmoError::EggNotReady
+    );
 
     let seed = genes::slot_hash_for(&ctx.accounts.slot_hashes.to_account_info(), pet.seed_slot)?;
-    let parents = if pet.generation > 0 { Some((&pet.dna, &pet.dna_b)) } else { None };
+    let parents = if pet.generation > 0 {
+        Some((&pet.dna, &pet.dna_b))
+    } else {
+        None
+    };
     let (dna, mutations) = genes::hatch_dna(seed, &pet.mint, parents);
     pet.dna = dna;
     pet.dna_b = [0; 32];

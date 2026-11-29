@@ -98,7 +98,10 @@ pub struct WithdrawTreasury<'info> {
 pub fn withdraw_treasury(ctx: Context<WithdrawTreasury>, lamports: u64) -> Result<()> {
     let min = Rent::get()?.minimum_balance(0);
     let available = ctx.accounts.treasury.lamports().saturating_sub(min);
-    require!(lamports > 0 && lamports <= available, GlimmoError::TreasuryEmpty);
+    require!(
+        lamports > 0 && lamports <= available,
+        GlimmoError::TreasuryEmpty
+    );
     let bump = [ctx.accounts.config.treasury_bump];
     let seeds: &[&[u8]] = &[TREASURY_SEED, &bump];
     system_program::transfer(

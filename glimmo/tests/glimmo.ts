@@ -17,6 +17,8 @@ import {
   transferChecked,
 } from "@solana/spl-token";
 import { expect } from "chai";
+import { createHash } from "crypto";
+import { Fighter, simulatePvp, winner as battleWinner } from "../app/src/game/battle";
 import { Glimmo } from "../target/types/glimmo";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -392,5 +394,168 @@ describe("glimmo", () => {
     await expectError(wd(null, bal), "TreasuryEmpty");
     await wd(null, bal - rent);
     expect(await conn.getBalance(treasury)).to.eq(rent);
+  });
+
+  // ---------- PvP-дуэли ----------
+  const sha = (...parts: (Buffer | Uint8Array)[]) => createHash("sha256").update(Buffer.concat(parts.map((p) => Buffer.from(p)))).digest();
+  const duelPda = (c: PublicKey, id: number) => pda(Buffer.from("duel"), c.toBuffer(), new BN(id).toArrayLike(Buffer, "le", 8));
+  const escrowPda = (d: PublicKey) => pda(Buffer.from("escrow"), d.toBuffer());
+  const fighterPda = (pet: PublicKey) => pda(Buffer.from("fighter"), pet.toBuffer());
+  const plan = (moves: number[], owner: PublicKey) => {
+    const salt = Keypair.generate().publicKey.toBuffer(); // 32 случайных байта
+    return { moves, salt, commit: [...sha(Buffer.from(moves), salt, owner.toBuffer())] };
+  };
+  const food = async (o: PublicKey) => Number((await getAccount(conn, foodAta(o))).amount);
+
+  const createDuel = (user: Keypair | null, ref: PetRef, id: number, stake: number, commit: number[], reveal = 5) =>
+    sign(
+      program.methods.createDuel(new BN(id), new BN(stake), commit, new BN(reveal)).accountsPartial({
+        challenger: who(user),
+        config: configPda,
+        pet: ref.pet,
+        petToken: petAta(ref.mint, who(user)),
+        fighter: fighterPda(ref.pet),
+        duel: duelPda(who(user), id),
+        escrow: escrowPda(duelPda(who(user), id)),
+        foodMint,
+        challengerFood: foodAta(who(user)),
+        tokenProgram: TOKEN_PROGRAM_ID,
+      }),
+      user
+    );
+  const joinDuel = (user: Keypair | null, duel: PublicKey, petAKey: PublicKey, ref: PetRef, commit: number[]) =>
+    sign(
+      program.methods.joinDuel(commit).accountsPartial({
+        opponent: who(user),
+        config: configPda,
+        duel,
+        petA: petAKey,
+        pet: ref.pet,
+        petToken: petAta(ref.mint, who(user)),
+        fighter: fighterPda(ref.pet),
+        escrow: escrowPda(duel),
+        opponentFood: foodAta(who(user)),
+        tokenProgram: TOKEN_PROGRAM_ID,
+      }),
+      user
+    );
+  async function settleAccounts(user: Keypair | null, duel: PublicKey) {
+    const d = await program.account.duel.fetch(duel);
+    return {
+      player: who(user),
+      duel,
+      fighterA: fighterPda(d.petA),
+      fighterB: fighterPda(d.petB),
+      escrow: escrowPda(duel),
+      challengerFood: foodAta(d.challenger),
+      opponentFood: foodAta(d.opponent),
+      challenger: d.challenger,
+      tokenProgram: TOKEN_PROGRAM_ID,
+    };
+  }
+  const reveal = async (user: Keypair | null, duel: PublicKey, p: { moves: number[]; salt: Buffer }) =>
+    sign(program.methods.revealMoves(p.moves, [...p.salt]).accountsPartial(await settleAccounts(user, duel)), user);
+  const claimTimeout = async (user: Keypair | null, duel: PublicKey) =>
+    sign(program.methods.claimTimeout().accountsPartial(await settleAccounts(user, duel)), user);
+
+  it("дуэль: ходы в закрытую, бой совпадает с клиентом, банк и рейтинг Эло", async () => {
+    // child — у админа, petB — у friend
+    const stake = 2;
+    const pa = plan([0, 1, 2, 0, 2, 1, 0, 2], admin.publicKey);
+    const pb = plan([1, 0, 0, 2, 1, 2, 0, 0], friend.publicKey);
+    await expectError(createDuel(null, child, 1, 5000, pa.commit), "BadDuelParams");
+    await expectError(createDuel(null, child, 1, stake, pa.commit, 1), "BadDuelParams");
+    const foodA = await food(admin.publicKey);
+    const foodB = await food(friend.publicKey);
+    await createDuel(null, child, 1, stake, pa.commit, 30);
+    const duel = duelPda(admin.publicKey, 1);
+    expect(Number((await getAccount(conn, escrowPda(duel))).amount)).to.eq(stake);
+
+    await expectError(joinDuel(null, duel, child.pet, child, pb.commit), "OwnDuel");
+    await joinDuel(friend, duel, child.pet, petB, pb.commit);
+    await expectError(joinDuel(friend, duel, child.pet, petB, pb.commit), "DuelNotOpen");
+    let d = await program.account.duel.fetch(duel);
+    expect(d.state).to.eq(1);
+    expect(Number((await getAccount(conn, escrowPda(duel))).amount)).to.eq(2 * stake);
+
+    // чужой план не подходит, посторонний не раскрывает, неверная соль отклоняется
+    await expectError(reveal(null, duel, pb), "BadReveal");
+    await expectError(reveal(stranger, duel, pa), "NotInDuel");
+    await expectError(reveal(null, duel, { moves: pa.moves, salt: Buffer.alloc(32) }), "BadReveal");
+    await expectError(claimTimeout(null, duel), "RevealOpen");
+
+    await reveal(null, duel, pa);
+    await expectError(reveal(null, duel, pa), "AlreadyRevealed");
+    await reveal(friend, duel, pb);
+
+    d = await program.account.duel.fetch(duel);
+    expect(d.state).to.eq(2);
+    // тот же бой в клиентском battle.ts
+    const toFighter = (s: any, name: string): Fighter =>
+      ({ name, dna: [], level: 0, bond: 0, mood: 0, form: 0, element: s.element, hp: s.maxHp, maxHp: s.maxHp, atk: s.atk, def: s.def, energy: 1 }) as Fighter;
+    const f: [Fighter, Fighter] = [toFighter(d.stats[0], "a"), toFighter(d.stats[1], "b")];
+    const rnd = sha(pa.salt, pb.salt, duel.toBuffer());
+    const rounds = simulatePvp(f, [pa.moves, pb.moves], rnd);
+    const w = battleWinner(f);
+    expect(d.winner).to.eq(w);
+    expect(d.hpEnd).to.deep.eq([f[0].hp, f[1].hp]);
+    expect(d.rounds).to.eq(rounds.length);
+
+    // банк: победителю всё, при ничьей — каждому своё; escrow закрыт
+    expect(await conn.getAccountInfo(escrowPda(duel))).to.eq(null);
+    const gainA = (await food(admin.publicKey)) - foodA;
+    const gainB = (await food(friend.publicKey)) - foodB;
+    expect(gainA).to.eq(w === 0 ? stake : w === 1 ? -stake : 0);
+    expect(gainB).to.eq(-gainA);
+
+    const fa = await program.account.fighter.fetch(fighterPda(child.pet));
+    const fb = await program.account.fighter.fetch(fighterPda(petB.pet));
+    expect(fa.rating + fb.rating).to.eq(2000);
+    expect(fa.rating).to.eq(w === 0 ? 1016 : w === 1 ? 984 : 1000);
+    expect(fa.wins + fa.losses + fa.draws).to.eq(1);
+    expect(d.ratingDelta[0]).to.eq(fa.rating - 1000);
+    // после боя escrow закрыт, повторно раскрыть или забрать банк нельзя
+    await expectError(reveal(friend, duel, pb), "AccountNotInitialized");
+  });
+
+  it("дуэль: отмену принимает только открытый вызов, а молчун проигрывает по таймауту", async () => {
+    const foodA = await food(admin.publicKey);
+    const p1 = plan([0, 0, 0, 0, 0, 0, 0, 0], admin.publicKey);
+    await createDuel(null, child, 2, 1, p1.commit);
+    const cancel = (user: Keypair | null, id: number) =>
+      sign(
+        program.methods.cancelDuel().accountsPartial({
+          challenger: who(user),
+          duel: duelPda(who(user), id),
+          escrow: escrowPda(duelPda(who(user), id)),
+          challengerFood: foodAta(who(user)),
+          tokenProgram: TOKEN_PROGRAM_ID,
+        }),
+        user
+      );
+    await cancel(null, 2);
+    expect(await conn.getAccountInfo(duelPda(admin.publicKey, 2))).to.eq(null);
+    expect(await food(admin.publicKey)).to.eq(foodA);
+
+    // таймаут: friend раскрылся, админ — нет
+    const pa = plan([2, 2, 2, 2, 2, 2, 2, 2], admin.publicKey);
+    const pb = plan([1, 1, 1, 1, 1, 1, 1, 1], friend.publicKey);
+    await createDuel(null, child, 3, 1, pa.commit, 5);
+    const duel = duelPda(admin.publicKey, 3);
+    await joinDuel(friend, duel, child.pet, petB, pb.commit);
+    await expectError(cancel(null, 3), "DuelNotOpen");
+    await reveal(friend, duel, pb);
+    const before = await program.account.fighter.fetch(fighterPda(petB.pet));
+    const foodB = await food(friend.publicKey);
+    await sleep(7000);
+    await expectError(reveal(null, duel, pa), "RevealClosed");
+    await expectError(claimTimeout(stranger, duel), "NotInDuel");
+    await claimTimeout(friend, duel);
+    const d = await program.account.duel.fetch(duel);
+    expect(d.winner).to.eq(1);
+    expect(await food(friend.publicKey)).to.eq(foodB + 2);
+    const after = await program.account.fighter.fetch(fighterPda(petB.pet));
+    expect(after.wins).to.eq(before.wins + 1);
+    expect(after.rating).to.be.gt(before.rating);
   });
 });

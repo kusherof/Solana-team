@@ -94,7 +94,11 @@ pub fn mix_dna(a: &[u8; 32], b: &[u8; 32], rnd: &[u8; 32]) -> ([u8; 32], u8) {
             mutations += 1;
         }
     }
-    let chance = if is_shiny(a) && is_shiny(b) { SHINY_BOTH_PARENTS } else { SHINY_THRESHOLD };
+    let chance = if is_shiny(a) && is_shiny(b) {
+        SHINY_BOTH_PARENTS
+    } else {
+        SHINY_THRESHOLD
+    };
     let roll = r2[31];
     child[GENE_SHINY] = if roll < chance {
         roll % SHINY_THRESHOLD
