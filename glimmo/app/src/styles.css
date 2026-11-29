@@ -469,9 +469,9 @@ button.logo { border: 0; padding: 0; cursor: pointer; }
 .nav button.on { color: white; background: linear-gradient(90deg, var(--violet), var(--pink)); box-shadow: 0 0 18px rgba(255, 106, 213, 0.45); }
 .nav-icon { font-size: 18px; }
 .nav-dot { position: absolute; top: 6px; right: 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 8px var(--amber); }
-@media (max-width: 760px) {
+@media (max-width: 900px) {
   .nav { position: fixed; z-index: 40; left: 0; right: 0; bottom: 0; width: auto; margin: 0; border-radius: 22px 22px 0 0; justify-content: space-around; gap: 0; padding: 6px max(6px, env(safe-area-inset-left, 0px)) calc(6px + env(safe-area-inset-bottom, 0px)); background: rgba(14, 10, 40, 0.92); }
-  .nav button { flex-direction: column; gap: 2px; padding: 6px 4px; font-size: 10px; flex: 1; border-radius: 14px; }
+  .nav button { flex-direction: column; gap: 2px; padding: 6px 4px; font-size: 11px; flex: 1; border-radius: 14px; min-height: 48px; }
   .nav button.on { box-shadow: none; }
   .nav-icon { font-size: 20px; }
   .app { padding-bottom: calc(86px + env(safe-area-inset-bottom, 0px)); }
@@ -735,4 +735,117 @@ button.logo { border: 0; padding: 0; cursor: pointer; }
   .duel-card .btn { width: 100%; justify-content: center; }
   .replay-plan b { width: 80px; font-size: 13px; }
   .replay-plan i { font-size: 18px; }
+}
+
+/* Подсказки devnet */
+.row-center { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; align-items: center; }
+.sol-tip { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; border-color: rgba(255, 200, 80, 0.45); }
+.sol-tip > span { flex: 1 1 260px; }
+
+/* ---------- Адаптив: все экраны ---------- */
+/* читаемые подписи и удобные для пальца кнопки */
+.hpbar { height: 16px; }
+.hpbar span { font-size: 11px; line-height: 16px; }
+.round-chip, .slot small, .q-claim small, .duel-vs small, .move-btn small { font-size: 11px; }
+.slot em { font-size: 10px; }
+.badge-btn { min-height: 32px; display: inline-flex; align-items: center; }
+.link { min-height: 32px; padding: 6px 4px; }
+.chip-stake { min-height: 34px; }
+.q-claim { min-height: 34px; }
+
+/* планшет: нижнее меню, а сверху больше места */
+@media (min-width: 761px) and (max-width: 900px) {
+  .app { padding-bottom: calc(90px + env(safe-area-inset-bottom, 0px)); }
+  .nav button { flex-direction: row; gap: 8px; font-size: 14px; }
+  .app.in-battle .nav { display: none; }
+}
+
+/* телефон: компактная шапка в две строки */
+@media (max-width: 760px) {
+  .topbar { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 8px 10px; margin-bottom: 12px; }
+  .topbar .logo { font-size: 22px; }
+  .topbar .mode-switch { justify-self: end; }
+  .topbar .mode-switch button, .topbar .mode-link { padding: 7px 12px; font-size: 13px; }
+  .topbar .chips { grid-column: 1 / -1; justify-content: flex-start; gap: 6px; }
+  .wallet-adapter-button { height: 36px !important; padding: 0 14px !important; font-size: 13px !important; }
+  .app.in-battle .topbar { display: none; }
+  .arena-stage { height: min(54dvh, 520px); }
+  .arena-line { bottom: 8px; font-size: 13px; padding: 6px 12px; border-radius: 14px; max-width: 94%; }
+}
+/* маленькие телефоны (iPhone SE и уже) */
+@media (max-width: 360px) {
+  .app { padding-left: max(10px, env(safe-area-inset-left, 0px)); padding-right: max(10px, env(safe-area-inset-right, 0px)); }
+  .topbar .logo { font-size: 19px; }
+  .topbar .mode-switch button, .topbar .mode-link { padding: 6px 9px; font-size: 12px; }
+  .podium { gap: 6px; }
+  .pod-base { width: 70px; font-size: 24px; }
+  .pod svg { width: 64px; height: 64px; }
+  .pod b { font-size: 12px; max-width: 80px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .stage { height: 280px; }
+  .stage .pet-svg { width: 200px; height: 200px; }
+  .coll-grid { grid-template-columns: 1fr 1fr; gap: 8px; }
+  .stat-tile b { font-size: 20px; }
+  .fcard { width: 46%; }
+  .fcard-top { font-size: 12px; }
+  .move-btn .mi { font-size: 26px; }
+  .move-btn b { font-size: 14px; }
+  .title-logo { letter-spacing: 3px; }
+}
+/* низкие экраны: в бою сцена и кнопки помещаются без прокрутки */
+@media (max-width: 760px) and (max-height: 700px) {
+  .arena-stage { height: calc(100dvh - 210px); min-height: 240px; }
+  .move-btn { padding: 8px 4px; }
+  .move-btn small { display: none; }
+}
+
+/* телефон боком */
+@media (orientation: landscape) and (max-height: 500px) {
+  .app { padding-top: 8px; }
+  .topbar { display: flex; flex-wrap: nowrap; margin-bottom: 8px; gap: 8px; }
+  .topbar .chips { grid-column: auto; margin-left: auto; }
+  .logo small { display: none; }
+  .nav { padding-top: 4px; }
+  .nav button { flex-direction: row; gap: 6px; min-height: 40px; padding: 4px 6px; }
+  .nav-icon { font-size: 18px; }
+  .app { padding-bottom: calc(56px + env(safe-area-inset-bottom, 0px)); }
+  .title-cast { height: 150px; }
+  .title-steps { grid-template-columns: repeat(4, 1fr); }
+  .stage { height: 260px; }
+  .stage .pet-svg { width: 190px; height: 190px; }
+  .layout { grid-template-columns: 220px 1fr; }
+  .stage-panel { order: 0; }
+  .mg-area { height: calc(100dvh - 150px); min-height: 220px; }
+  /* бой: сцена слева, ходы справа */
+  .app.in-battle .topbar { display: none; }
+  .app.in-battle { padding-bottom: 8px; }
+  .arena-view.fight { grid-template-columns: minmax(0, 1fr) 190px; align-items: stretch; gap: 8px; }
+  .arena-view.fight .arena-stage { grid-row: 1 / span 2; height: calc(100dvh - 20px); min-height: 0; }
+  .arena-view.fight .moves, .arena-view.fight .replay-plans { grid-template-columns: 1fr; gap: 6px; align-content: center; }
+  .arena-view.fight .move-btn { grid-template-columns: auto 1fr; justify-items: start; column-gap: 8px; padding: 6px 10px; text-align: left; }
+  .arena-view.fight .move-btn .mi { grid-row: span 2; font-size: 24px; }
+  .arena-view.fight .move-btn small { display: block; }
+  .arena-view.fight .replay-plan { flex-direction: column; align-items: flex-start; padding: 8px; }
+  .arena-view.fight .arena-quit { grid-column: 2; }
+}
+
+/* большие мониторы: интерфейс крупнее, а не узкой колонкой посередине */
+@media (min-width: 1800px) {
+  .app { zoom: 1.18; max-width: 1400px; }
+}
+@media (min-width: 2300px) {
+  .app { zoom: 1.45; }
+}
+.arena-line { left: 0; right: 0; margin: 0 auto; width: fit-content; transform: none; }
+.btn small { font-size: 12px; }
+button.logo { min-height: 36px; }
+.topbar .mode-switch button, .topbar .mode-link { min-height: 32px; }
+@media (orientation: landscape) and (max-height: 500px) {
+  .arena-view.fight .arena-quit { align-self: start; justify-self: stretch; }
+}
+.title-screen { grid-template-columns: minmax(0, 1fr); }
+.title-screen > * { max-width: 100%; }
+@media (max-width: 360px) {
+  .title-logo { font-size: 46px; }
+  .title-steps { gap: 8px; }
+  .title-step { padding: 12px; }
 }

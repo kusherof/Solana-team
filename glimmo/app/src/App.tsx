@@ -98,7 +98,14 @@ function useTick(ms = 1000) {
 function getMode(): Mode {
   if (DEMO_ONLY) return "demo";
   try {
-    return (localStorage.getItem("glimmo-mode") as Mode) || "demo";
+    const saved = localStorage.getItem("glimmo-mode") as Mode | null;
+    if (saved) return saved;
+  } catch {
+    /* пусто */
+  }
+  // Во встроенном браузере Phantom кошелёк уже есть: сразу открываем devnet
+  try {
+    return (window as any).phantom?.solana?.isPhantom && IS_MOBILE ? "chain" : "demo";
   } catch {
     return "demo";
   }
@@ -624,13 +631,37 @@ export default function App() {
           )}
         </div>
       )}
+      {view !== "title" && mode === "chain" && wallet && state && state.sol < 0.06 && (
+        <div className="panel sol-tip">
+          <span>
+            ◎ На кошельке мало тестовых SOL: яйцо стоит {params ? (params.eggPrice / 1e9).toFixed(2) : "0.05"} SOL плюс комиссии. Тестовые SOL бесплатные.
+          </span>
+          <div className="row-center">
+            <button className="btn btn-play small" disabled={busy !== null} onClick={() => act("Тестовые SOL", () => (backend as ChainBackend).airdrop())}>
+              Получить 1 SOL
+            </button>
+            <a className="btn btn-ghost small" href="https://faucet.solana.com" target="_blank" rel="noreferrer">
+              faucet.solana.com ↗
+            </a>
+          </div>
+        </div>
+      )}
       {view !== "title" && loadErr && (
         <div className="hero">
-          <h1>Не получилось загрузить игру</h1>
-          <p>{loadErr}</p>
-          <button className="btn" onClick={refresh}>
-            Повторить
-          </button>
+          <h1>{loadErr.includes("не создана") ? "Devnet-версия ещё запускается" : "Не получилось загрузить игру"}</h1>
+          <p>
+            {loadErr.includes("не создана")
+              ? "Программа Glimmo пока не опубликована в devnet. Пока можно играть в демо: там всё то же самое, только без кошелька."
+              : loadErr}
+          </p>
+          <div className="row-center">
+            <button className="btn" onClick={refresh}>
+              Повторить
+            </button>
+            <button className="btn btn-play" onClick={() => setMode("demo")}>
+              Играть в демо
+            </button>
+          </div>
         </div>
       )}
 

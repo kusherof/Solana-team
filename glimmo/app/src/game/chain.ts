@@ -115,7 +115,7 @@ export class ChainBackend implements Backend, PvpApi {
 
   async load(): Promise<GameState> {
     const info = await this.conn.getAccountInfo(CONFIG);
-    if (!info) throw new Error("Игра ещё не создана в devnet: запустите npm run devnet:init");
+    if (!info) throw new Error("Игра ещё не создана в devnet");
     const cfg = this.program.coder.accounts.decode("config", info.data);
     const p = cfg.params;
     const params: Params = {
@@ -191,6 +191,18 @@ export class ChainBackend implements Backend, PvpApi {
         })
         .rpc()
     );
+  }
+
+  /** Тестовые SOL с крана devnet (кран ограничивает частоту, тогда подсказываем faucet.solana.com). */
+  async airdrop(): Promise<TxResult> {
+    try {
+      const sig = await this.conn.requestAirdrop(this.owner, LAMPORTS_PER_SOL);
+      const bh = await this.conn.getLatestBlockhash();
+      await this.conn.confirmTransaction({ signature: sig, ...bh }, "confirmed");
+      return { sig };
+    } catch {
+      throw new Error("Кран devnet сейчас не выдаёт SOL. Возьмите их на faucet.solana.com (вставьте адрес кошелька) и обновите страницу");
+    }
   }
 
   async adopt(name: string): Promise<TxResult> {
