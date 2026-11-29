@@ -24,6 +24,15 @@ function tone(freq: number, dur: number, type: OscillatorType = "sine", when = 0
   }
 }
 
+/** Лёгкая вибрация на телефоне (если звук включён и устройство умеет). */
+const buzz = (p: number | number[]) => {
+  try {
+    if (enabled && typeof navigator !== "undefined" && "vibrate" in navigator) navigator.vibrate(p);
+  } catch {
+    /* пусто */
+  }
+};
+
 export const sfx = {
   click: () => tone(660, 0.08, "triangle"),
   feed: () => {
@@ -32,16 +41,16 @@ export const sfx = {
   },
   play: () => [523, 659, 784].forEach((f, i) => tone(f, 0.14, "triangle", i * 0.08)),
   level: () => [523, 659, 784, 1046].forEach((f, i) => tone(f, 0.22, "sine", i * 0.1, 0.14)),
-  hatch: () => [392, 523, 659, 784, 1046, 1318].forEach((f, i) => tone(f, 0.25, "triangle", i * 0.07, 0.12)),
-  error: () => tone(160, 0.25, "sawtooth", 0, 0.06),
+  hatch: () => (buzz([40, 60, 120]), [392, 523, 659, 784, 1046, 1318].forEach((f, i) => tone(f, 0.25, "triangle", i * 0.07, 0.12))),
+  error: () => (buzz(80), tone(160, 0.25, "sawtooth", 0, 0.06)),
   catch: (combo: number) => tone(700 + Math.min(combo, 12) * 60, 0.09, "triangle", 0, 0.08),
   tick: () => tone(420, 0.04, "square", 0, 0.03),
-  chest: () => [659, 784, 988, 1319, 1568].forEach((f, i) => tone(f, 0.18, "triangle", i * 0.07, 0.1)),
+  chest: () => (buzz([30, 40, 30, 40, 90]), [659, 784, 988, 1319, 1568].forEach((f, i) => tone(f, 0.18, "triangle", i * 0.07, 0.1))),
   whoosh: () => tone(300, 0.12, "sawtooth", 0, 0.04),
-  hit: () => tone(140, 0.12, "square", 0, 0.08),
+  hit: () => (buzz(30), tone(140, 0.12, "square", 0, 0.08)),
   shield: () => tone(520, 0.18, "sine", 0, 0.07),
   magic: () => [880, 1175, 1568].forEach((f, i) => tone(f, 0.12, "sine", i * 0.05, 0.07)),
-  win: () => [523, 659, 784, 1046, 1318].forEach((f, i) => tone(f, 0.24, "triangle", i * 0.09, 0.12)),
+  win: () => (buzz([50, 50, 50, 50, 150]), [523, 659, 784, 1046, 1318].forEach((f, i) => tone(f, 0.24, "triangle", i * 0.09, 0.12))),
   lose: () => [392, 330, 262].forEach((f, i) => tone(f, 0.3, "triangle", i * 0.14, 0.1)),
   pat: () => tone(880 + Math.random() * 200, 0.07, "sine", 0, 0.08),
   coin: () => {
