@@ -185,6 +185,7 @@ glimmo/
 | | Адрес |
 |---|---|
 | Программа | [`38MLUSPvhevr8aKPJi5UEBiuvLB7RYazGoPm8tazpa1t`](https://explorer.solana.com/address/38MLUSPvhevr8aKPJi5UEBiuvLB7RYazGoPm8tazpa1t?cluster=devnet) |
+| Друзья и чат (`glimmo_social`) | [`6JdhjwtkpvVjfQaUE86QWrsfb1nGZvboJUv38CgdguP2`](https://explorer.solana.com/address/6JdhjwtkpvVjfQaUE86QWrsfb1nGZvboJUv38CgdguP2?cluster=devnet) |
 | Config | `97MC7FEcnHck2m2uW5ypfHvmwLRY2M4ACGVC7bKoKCRE` |
 | Еда FOOD (mint) | `2So8tCNpHo4HwpsdSZqirC3fTqzSaxXdSLkYYLzbhomb` |
 | Создание игры | [транзакция](https://explorer.solana.com/tx/5FdmFgnDJXGubo7T2aLmniHAN35a7crYuQtgendc5t4NwTt3fFjLHzvUVGxwwHv3t78GL392ptNLJfTjs1add5gY?cluster=devnet) |
