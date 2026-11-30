@@ -941,7 +941,7 @@ a.btn-breed, a.btn-feed { color: #00121f; }
 
 /* --- друзья и чат --- */
 .friends-layout { display: grid; grid-template-columns: minmax(0, 360px) minmax(0, 1fr); gap: 16px; align-items: start; }
-.friends-side, .friends-main { display: grid; gap: 16px; }
+.friends-side, .friends-main { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); min-width: 0; }
 .fr-form { display: flex; gap: 8px; margin-bottom: 8px; }
 .fr-form input { flex: 1; min-width: 0; padding: 11px 14px; border-radius: 14px; border: 1px solid var(--panel-b); background: rgba(0, 0, 0, 0.3); color: var(--text); font: inherit; font-size: 16px; }
 .fr-form input:focus { outline: 2px solid var(--violet); }
@@ -975,5 +975,15 @@ a.btn-breed, a.btn-feed { color: #00121f; }
 @media (max-width: 900px) {
   .friends-layout { grid-template-columns: minmax(0, 1fr); }
   .friends-view.has-chat .friends-side { display: none; }
+  .friends-main { order: -1; }
   .chat-list { height: 48vh; }
+}
+.nav-short { display: none; }
+@media (max-width: 760px) {
+  .nav button { min-width: 0; }
+  .nav-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+}
+@media (max-width: 440px) {
+  .nav-label { display: none; }
+  .nav-short { display: block; white-space: nowrap; }
 }

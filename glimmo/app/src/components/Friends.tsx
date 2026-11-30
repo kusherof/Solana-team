@@ -297,7 +297,7 @@ export default function Friends({ api, missing, params, busy, act, onTeam, onVie
                 Друзья <span className="muted">{mates.length}</span>
               </h2>
               {loading && <p className="muted">Загружаю…</p>}
-              {!loading && mates.length === 0 && <p className="muted">Друзей пока нет. Отправьте заявку игроку слева{incoming.length ? " или примите входящую" : ""}.</p>}
+              {!loading && mates.length === 0 && <p className="muted">Друзей пока нет. Отправьте заявку игроку из списка{incoming.length ? " или примите входящую" : ""}.</p>}
               <ul className="fr-list">
                 {mates.map((f) => (
                   <li key={f.addr}>

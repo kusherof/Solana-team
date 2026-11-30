@@ -74,14 +74,14 @@ type Float = { id: number; text: string; cls: string };
 type Toast = { id: number; icon: string; title: string; sub: string };
 type Comet = { id: number; top: number; dir: 1 | -1 };
 type View = "title" | "home" | "collection" | "arena" | "friends" | "shop" | "board" | "profile";
-const NAV: { id: View; icon: string; label: string }[] = [
+const NAV: { id: View; icon: string; label: string; short?: string }[] = [
   { id: "home", icon: "🏠", label: "Дом" },
-  { id: "collection", icon: "🐾", label: "Коллекция" },
+  { id: "collection", icon: "🐾", label: "Коллекция", short: "Стая" },
   { id: "arena", icon: "⚔️", label: "Арена" },
   { id: "friends", icon: "👥", label: "Друзья" },
-  { id: "shop", icon: "🛍️", label: "Магазин" },
-  { id: "board", icon: "🏆", label: "Рейтинг" },
-  { id: "profile", icon: "👤", label: "Профиль" },
+  { id: "shop", icon: "🛍️", label: "Магазин", short: "Лавка" },
+  { id: "board", icon: "🏆", label: "Рейтинг", short: "Топ" },
+  { id: "profile", icon: "👤", label: "Профиль", short: "Я" },
 ];
 
 /** Сборка «только демо» (для ссылки с телефона): devnet открывается полной версией сайта. */
@@ -617,9 +617,12 @@ export default function App() {
       {view !== "title" && (
         <nav className="nav" aria-label="Разделы">
           {NAV.map((n) => (
-            <button key={n.id} className={view === n.id ? "on" : ""} onClick={() => go(n.id)} aria-current={view === n.id ? "page" : undefined}>
+            <button key={n.id} className={view === n.id ? "on" : ""} onClick={() => go(n.id)} aria-label={n.label} aria-current={view === n.id ? "page" : undefined}>
               <span className="nav-icon">{n.icon}</span>
               <span className="nav-label">{n.label}</span>
+              <span className="nav-short" aria-hidden>
+                {n.short ?? n.label}
+              </span>
               {n.id === "home" && quietBadge(ex, pets, t) && <i className="nav-dot" />}
               {n.id === "friends" && incoming > 0 && <i className="nav-dot" />}
             </button>
