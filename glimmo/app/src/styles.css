@@ -495,7 +495,7 @@ button.logo { border: 0; padding: 0; cursor: pointer; }
 .title-stats { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
 .title-stats span { padding: 8px 14px; border-radius: 999px; background: rgba(255, 255, 255, 0.06); border: 1px solid var(--panel-b); font-size: 13px; color: var(--muted); }
 .title-stats b { color: var(--text); font-variant-numeric: tabular-nums; }
-.title-steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; width: min(980px, 100%); margin-top: 8px; }
+.title-steps { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; width: min(980px, 100%); margin-top: 8px; }
 .title-step { display: grid; gap: 6px; justify-items: start; text-align: left; padding: 16px; border-radius: 20px; background: var(--panel); border: 1px solid var(--panel-b); }
 .title-step span { font-size: 30px; }
 .title-step b { font-family: Unbounded; font-size: 15px; }
@@ -809,7 +809,8 @@ button.logo { border: 0; padding: 0; cursor: pointer; }
   .nav-icon { font-size: 18px; }
   .app { padding-bottom: calc(56px + env(safe-area-inset-bottom, 0px)); }
   .title-cast { height: 150px; }
-  .title-steps { grid-template-columns: repeat(4, 1fr); }
+  .title-steps { grid-template-columns: repeat(5, 1fr); }
+  .stage .pet-holder-3d { height: calc(100% - 20px); margin-top: 0; }
   .stage { height: 260px; }
   .stage .pet-svg { width: 190px; height: 190px; }
   .layout { grid-template-columns: 220px 1fr; }
@@ -887,7 +888,7 @@ button.logo { min-height: 36px; }
 .pet3d { position: relative; width: 100%; height: 100%; cursor: grab; }
 .pet3d:active { cursor: grabbing; }
 .pet3d-canvas { display: block; width: 100% !important; height: 100% !important; }
-.stage .pet-holder-3d { width: min(100%, 460px); height: 340px; margin-top: 18px; border-radius: 0; }
+.stage .pet-holder-3d { width: min(100%, 460px); height: calc(100% - 44px); margin-top: 18px; border-radius: 0; }
 .stage.react-feed .pet-holder-3d, .stage.react-play .pet-holder-3d, .stage.react-pat .pet-holder-3d, .stage.react-no .pet-holder-3d { animation: none; }
 .stage-tools { position: absolute; left: 18px; bottom: 14px; z-index: 4; display: flex; gap: 6px; }
 .stage-tools .care-chip { cursor: pointer; color: var(--text); min-height: 32px; }
@@ -908,7 +909,6 @@ button.pod { background: none; border: 0; cursor: pointer; font: inherit; color:
 .viewer-info .panel { padding: 12px; box-shadow: none; }
 .viewer-stats { display: flex; flex-wrap: wrap; gap: 8px 14px; font-weight: 800; }
 @media (max-width: 760px) {
-  .stage .pet-holder-3d { height: 300px; }
   .viewer { grid-template-columns: minmax(0, 1fr); }
   .viewer-stage { height: 52vh; }
 }
@@ -937,4 +937,43 @@ a.btn-breed, a.btn-feed { color: #00121f; }
   .tcard { padding: 4px 6px 6px; }
   .tcard .fcard-top { font-size: 11px; }
   .tcard .fcard-top span { display: none; }
+}
+
+/* --- друзья и чат --- */
+.friends-layout { display: grid; grid-template-columns: minmax(0, 360px) minmax(0, 1fr); gap: 16px; align-items: start; }
+.friends-side, .friends-main { display: grid; gap: 16px; }
+.fr-form { display: flex; gap: 8px; margin-bottom: 8px; }
+.fr-form input { flex: 1; min-width: 0; padding: 11px 14px; border-radius: 14px; border: 1px solid var(--panel-b); background: rgba(0, 0, 0, 0.3); color: var(--text); font: inherit; font-size: 16px; }
+.fr-form input:focus { outline: 2px solid var(--violet); }
+.fr-sub { font-size: 13px; color: var(--muted); margin: 14px 0 6px; font-family: Unbounded; }
+.fr-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.fr-row { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 16px; background: rgba(255, 255, 255, 0.04); }
+.fr-row.incoming { background: rgba(255, 106, 213, 0.1); border: 1px solid rgba(255, 106, 213, 0.35); }
+.fr-btn { width: 100%; border: 1px solid transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: 0.15s; }
+.fr-btn:hover { border-color: var(--panel-b); background: rgba(255, 255, 255, 0.08); }
+.fr-info { flex: 1; min-width: 0; display: grid; }
+.fr-info small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fr-noava { width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%; background: rgba(255, 255, 255, 0.08); flex: none; }
+.fr-go { font-size: 20px; }
+.chat { display: grid; gap: 10px; }
+.chat-head { display: flex; align-items: center; gap: 10px; }
+.chat-back { padding: 8px 12px; }
+.chat-pets { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; }
+.chat-pet { flex: none; display: grid; gap: 4px; justify-items: center; padding: 8px; border-radius: 14px; background: rgba(255, 255, 255, 0.04); }
+.chat-pet-btn { background: none; border: 0; color: inherit; font: inherit; cursor: pointer; display: grid; justify-items: center; }
+.chat-pet-btn small { font-size: 12px; color: var(--muted); }
+.chat-list { height: min(46vh, 420px); overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding: 10px; border-radius: 16px; background: rgba(0, 0, 0, 0.25); }
+.chat-empty { margin: auto; }
+.bubble { max-width: 78%; align-self: flex-start; padding: 8px 12px; border-radius: 16px 16px 16px 4px; background: rgba(255, 255, 255, 0.1); display: grid; gap: 2px; animation: pop 0.25s ease; word-break: break-word; }
+.bubble.mine { align-self: flex-end; border-radius: 16px 16px 4px 16px; background: linear-gradient(135deg, rgba(255, 106, 213, 0.45), rgba(157, 122, 255, 0.45)); }
+.bubble small { font-size: 11px; color: var(--muted); justify-self: end; }
+.chat-quick { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
+.chat-quick .care-chip { flex: none; cursor: pointer; color: var(--text); min-height: 34px; }
+.chat-input { margin: 0; }
+.chat-input .btn { min-width: 52px; }
+.chat-foot { margin: 0; }
+@media (max-width: 900px) {
+  .friends-layout { grid-template-columns: minmax(0, 1fr); }
+  .friends-view.has-chat .friends-side { display: none; }
+  .chat-list { height: 48vh; }
 }

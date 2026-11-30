@@ -65,7 +65,7 @@ function fakeKey(): string {
   return Array.from(randomBytes(44), (b) => abc[b % abc.length]).join("");
 }
 
-function basePet(id: number, name: string, dna: number[], t: number): Pet {
+export function basePet(id: number, name: string, dna: number[], t: number): Pet {
   return {
     key: fakeKey(),
     mint: fakeKey(),

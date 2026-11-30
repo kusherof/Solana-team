@@ -1,0 +1,22 @@
+[package]
+name = "glimmo_social"
+version = "0.1.0"
+description = "Glimmo: друзья, заявки и чат между игроками"
+edition = "2021"
+rust-version = "1.79"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "glimmo_social"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build"]
+
+[dependencies]
+anchor-lang = { version = "0.31.1", features = ["init-if-needed"] }
+bytemuck = { version = "1", features = ["derive", "min_const_generics"] }

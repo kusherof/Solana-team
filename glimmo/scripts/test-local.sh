@@ -6,10 +6,12 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 # Адрес программы берём из declare_id: он совпадает с devnet, ключ программы для тестов не нужен
 PID="$(grep -oP 'declare_id!\("\K[^"]+' programs/glimmo/src/lib.rs)"
+SOCIAL="$(grep -oP 'declare_id!\("\K[^"]+' programs/glimmo_social/src/lib.rs)"
 anchor build
 LEDGER="$(mktemp -d)"
 solana-test-validator --reset --quiet --ledger "$LEDGER" \
   --upgradeable-program "$PID" target/deploy/glimmo.so "$(solana-keygen pubkey ~/.config/solana/id.json)" \
+  --bpf-program "$SOCIAL" target/deploy/glimmo_social.so \
   > "$LEDGER/validator.log" 2>&1 &
 VPID=$!
 trap 'kill $VPID 2>/dev/null || true' EXIT

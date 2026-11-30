@@ -29,7 +29,7 @@ const TREASURY = pda(Buffer.from("treasury"));
 const FOOD = pda(Buffer.from("food"));
 const playerPda = (o: PublicKey) => pda(Buffer.from("player"), o.toBuffer());
 const petMintPda = (id: number) => pda(Buffer.from("pet_mint"), new BN(id).toArrayLike(Buffer, "le", 8));
-const petPda = (mint: PublicKey) => pda(Buffer.from("pet"), mint.toBuffer());
+export const petPda = (mint: PublicKey) => pda(Buffer.from("pet"), mint.toBuffer());
 const petAta = (mint: PublicKey, o: PublicKey) =>
   getAssociatedTokenAddressSync(mint, o, false, TOKEN_2022_PROGRAM_ID);
 const foodAta = (o: PublicKey) => getAssociatedTokenAddressSync(FOOD, o);
@@ -42,9 +42,9 @@ const REVEAL_SECONDS = 86_400;
 const ERRORS: Record<string, string> = {};
 for (const e of (idl as any).errors ?? []) ERRORS[e.name] = e.msg;
 
-function humanError(e: any): Error {
+export function humanError(e: any, extra: Record<string, string> = {}): Error {
   const code = e?.error?.errorCode?.code;
-  if (code && ERRORS[code]) return new Error(ERRORS[code]);
+  if (code && (extra[code] ?? ERRORS[code])) return new Error(extra[code] ?? ERRORS[code]);
   const msg = String(e?.message ?? e);
   if (msg.includes("User rejected")) return new Error("Транзакция отменена в кошельке");
   if (msg.includes("no record of prior credit"))
@@ -61,7 +61,7 @@ function humanError(e: any): Error {
 /** Коллизия номера питомца: кто-то купил яйцо в тот же момент. */
 const isIdRace = (e: any) => /ConstraintSeeds|already in use/.test(String(e?.message ?? e) + (e?.error?.errorCode?.code ?? ""));
 
-const toPet = (key: PublicKey, a: any, tokenAccount?: string): Pet => ({
+export const toPet = (key: PublicKey, a: any, tokenAccount?: string): Pet => ({
   key: key.toBase58(),
   mint: a.mint.toBase58(),
   tokenAccount,

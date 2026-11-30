@@ -1,4 +1,5 @@
-# Деплой программы Glimmo в devnet: собирает, деплоит, создаёт игру и коммитит адрес программы обратно в ветку.
+# Деплой программ Glimmo в devnet (игра и glimmo_social — друзья и чат): собирает, деплоит, создаёт игру
+# и коммитит адреса программ обратно в ветку.
 # Ключ деплоера живёт в кэше Actions, devnet SOL набирается через airdrop. Ничего настраивать не нужно.
 name: Glimmo Devnet
 
@@ -48,8 +49,11 @@ jobs:
           restore-keys: glimmo-devnet-keys-
       - run: npm ci
       - id: deploy
-        name: Сборка, деплой и создание игры
+        name: Игра — сборка, деплой и создание игры
         run: bash scripts/devnet-deploy.sh
+      - id: social
+        name: Друзья и чат — сборка и деплой
+        run: PROGRAM=glimmo_social bash scripts/devnet-deploy.sh
       - name: Сохранить ключи
         if: always()
         uses: actions/cache/save@v4
@@ -60,9 +64,9 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add programs/glimmo/src/lib.rs Anchor.toml app/src/idl deployments/devnet.json
+          git add programs/glimmo/src/lib.rs programs/glimmo_social/src/lib.rs Anchor.toml app/src/idl deployments/devnet.json
           if git diff --cached --quiet; then echo "Нечего коммитить"; exit 0; fi
-          git commit -m "Glimmo: программа в devnet (${{ steps.deploy.outputs.PID }})"
+          git commit -m "Glimmo: программы в devnet (${{ steps.deploy.outputs.PID_glimmo }}, ${{ steps.social.outputs.PID_glimmo_social }})"
           git pull --rebase origin "${GITHUB_REF_NAME}"
           git push origin "HEAD:${GITHUB_REF_NAME}"
       - name: Статус GitHub Pages

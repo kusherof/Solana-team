@@ -33,6 +33,8 @@ type Props = {
   act: (label: string, f: () => Promise<import("../game/model").TxResult>) => Promise<void>;
   allies: Ally[];
   onTeamFinish: (o: TeamOutcome) => void;
+  /** питомец друга, которого позвали в команду из чата */
+  teamMate?: string | null;
 };
 
 type CastPet = { dna: number[]; stage: number; form: number; outfit?: Outfit };
@@ -67,7 +69,7 @@ function opponentFor(me: Pet, bot: number, pool: Pet[], params: Params, salt: nu
   };
 }
 
-export default function Arena({ pets, params, outfits, board, rating, wins, losses, onFinish, onBusy, pvp, food, act, allies, onTeamFinish }: Props) {
+export default function Arena({ pets, params, outfits, board, rating, wins, losses, onFinish, onBusy, pvp, food, act, allies, onTeamFinish, teamMate }: Props) {
   const fighters = pets.filter((p) => p.hatched);
   const [mine, setMine] = useState<string | null>(fighters[0]?.key ?? null);
   const [bot, setBot] = useState(1);
@@ -299,7 +301,7 @@ export default function Arena({ pets, params, outfits, board, rating, wins, loss
         </div>
       </>
     );
-    if (tab === "team") return <TeamBattle pets={pets} allies={allies} params={params} outfits={outfits} rating={rating} head={head} onBusy={onBusy} onFinish={onTeamFinish} />;
+    if (tab === "team") return <TeamBattle pets={pets} allies={allies} mate={teamMate} params={params} outfits={outfits} rating={rating} head={head} onBusy={onBusy} onFinish={onTeamFinish} />;
     return (
       <main className="view arena-view">
         {head}

@@ -45,16 +45,18 @@ type Props = {
   outfits: Record<string, Outfit>;
   rating: number;
   head: React.ReactNode;
+  /** напарник, выбранный заранее (из чата с другом) */
+  mate?: string | null;
   onBusy: (b: boolean) => void;
   onFinish: (o: TeamOutcome) => void;
 };
 type Float = { id: number; text: string; cls: string; x: number; y: number };
 type Member = { pet: Pet; mine: boolean; owner?: string };
 
-export default function TeamBattle({ pets, allies, params, outfits, rating, head, onBusy, onFinish }: Props) {
+export default function TeamBattle({ pets, allies, params, outfits, rating, head, mate: preset, onBusy, onFinish }: Props) {
   const fighters = pets.filter((p) => p.hatched);
   const [first, setFirst] = useState<string | null>(fighters[0]?.key ?? null);
-  const [second, setSecond] = useState<string | null>(fighters[1]?.key ?? allies[0]?.pet.key ?? "merc");
+  const [second, setSecond] = useState<string | null>(preset ?? fighters[1]?.key ?? allies[0]?.pet.key ?? "merc");
   const [team, setTeam] = useState(1);
   const [salt, setSalt] = useState(() => Math.floor(Math.random() * 1000));
   const [phase, setPhase] = useState<"pick" | "fight" | "done">("pick");

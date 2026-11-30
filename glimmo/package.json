@@ -6,7 +6,7 @@
     "build": "anchor build && npm run idl:sync",
     "test": "bash scripts/test-local.sh",
     "test:unit": "cargo test -p glimmo --lib",
-    "idl:sync": "cp target/idl/glimmo.json app/src/idl/glimmo.json && cp target/types/glimmo.ts app/src/idl/glimmo.ts",
+    "idl:sync": "cp target/idl/glimmo*.json app/src/idl/ && cp target/types/glimmo*.ts app/src/idl/",
     "devnet:init": "ts-node scripts/devnet-init.ts"
   },
   "dependencies": {

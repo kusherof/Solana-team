@@ -47,7 +47,11 @@ async function main() {
     console.log("Игра создана:", sig);
   }
 
+  const file = path.join(__dirname, "../deployments/devnet.json");
+  // другие программы (например, glimmo_social) пишут сюда свои адреса — их сохраняем
+  const prev = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
   const out = {
+    ...prev,
     cluster: "devnet",
     programId: program.programId.toBase58(),
     config: config.toBase58(),
@@ -58,7 +62,7 @@ async function main() {
     explorer: `https://explorer.solana.com/address/${program.programId.toBase58()}?cluster=devnet`,
   };
   fs.mkdirSync(path.join(__dirname, "../deployments"), { recursive: true });
-  fs.writeFileSync(path.join(__dirname, "../deployments/devnet.json"), JSON.stringify(out, null, 2) + "\n");
+  fs.writeFileSync(file, JSON.stringify(out, null, 2) + "\n");
   console.log(out);
 }
 

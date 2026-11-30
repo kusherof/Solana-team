@@ -43,6 +43,8 @@ import { setSound, sfx, soundOn } from "./game/sound";
 import { Cups, Starfall } from "./components/MiniGames";
 import Arena, { DuelOutcome } from "./components/Arena";
 import type { Ally, TeamOutcome } from "./components/TeamBattle";
+import Friends from "./components/Friends";
+import { ChainSocial, DemoSocial, Friend, SocialApi } from "./game/social";
 import { CopyButton, DevnetGuide, IS_MOBILE, TokensCard } from "./components/DevnetGuide";
 import { Pet3DView, has3D, use3D } from "./components/Pet3D";
 import type { PetStage3D, Reaction } from "./game/stage3d";
@@ -71,11 +73,12 @@ type Banner = { title: string; sub: string; key: number } | null;
 type Float = { id: number; text: string; cls: string };
 type Toast = { id: number; icon: string; title: string; sub: string };
 type Comet = { id: number; top: number; dir: 1 | -1 };
-type View = "title" | "home" | "collection" | "arena" | "shop" | "board" | "profile";
+type View = "title" | "home" | "collection" | "arena" | "friends" | "shop" | "board" | "profile";
 const NAV: { id: View; icon: string; label: string }[] = [
   { id: "home", icon: "🏠", label: "Дом" },
   { id: "collection", icon: "🐾", label: "Коллекция" },
   { id: "arena", icon: "⚔️", label: "Арена" },
+  { id: "friends", icon: "👥", label: "Друзья" },
   { id: "shop", icon: "🛍️", label: "Магазин" },
   { id: "board", icon: "🏆", label: "Рейтинг" },
   { id: "profile", icon: "👤", label: "Профиль" },
@@ -154,6 +157,43 @@ export default function App() {
     if (mode === "demo") return demo;
     return wallet && !DEMO_ONLY ? new ChainBackend(wallet) : null;
   }, [mode, wallet, demo]);
+
+  // Друзья и чат: в демо — боты, в devnet — программа glimmo_social
+  const demoSocial = useMemo(() => new DemoSocial(), []);
+  const social: SocialApi | null = useMemo(() => {
+    if (mode === "demo") return demoSocial;
+    return wallet && !DEMO_ONLY ? new ChainSocial(wallet) : null;
+  }, [mode, wallet, demoSocial]);
+  const [socialMissing, setSocialMissing] = useState(false);
+  useEffect(() => {
+    setSocialMissing(false);
+    if (social instanceof ChainSocial) social.ready().then((ok) => setSocialMissing(!ok)).catch(() => {});
+  }, [social]);
+  const [friendList, setFriendList] = useState<Friend[]>([]);
+  const [allies, setAllies] = useState<Ally[]>([]);
+  const [teamMate, setTeamMate] = useState<string | null>(null);
+  // Напарники для боя 2 на 2: питомцы друзей
+  useEffect(() => {
+    if (!social || socialMissing || (view !== "arena" && view !== "home")) return;
+    let stop = false;
+    social
+      .friends()
+      .then((fr) => {
+        if (stop) return;
+        setFriendList(fr);
+        return Promise.all(fr.filter((f) => f.status === "friend").map((f) => social.petsOf(f.addr).then((ps) => ps.filter((p) => p.hatched).slice(0, 3).map((pet) => ({ pet, owner: f.name })))));
+      })
+      .then((x) => !stop && x && setAllies((cur) => {
+        const got = x.flat();
+        // напарник, выбранный в чате, остаётся, даже если список ещё не догрузился
+        const keep = cur.filter((a) => a.pet.key === teamMate && !got.some((g) => g.pet.key === a.pet.key));
+        return [...keep, ...got];
+      }))
+      .catch(() => {});
+    return () => {
+      stop = true;
+    };
+  }, [social, socialMissing, view]);
 
   // Игровой слой (кристаллы, задания, гардероб) — свой для режима и кошелька
   const exKey = `glimmo-extras-${mode}-${mode === "chain" ? wallet?.publicKey.toBase58() ?? "none" : "demo"}`;
@@ -520,7 +560,7 @@ export default function App() {
 
   // Бой 2 на 2: та же награда и рейтинг тренировок, что у дуэли
   const finishTeam = (o: TeamOutcome) => finishDuel({ petKey: "", result: o.result, bot: o.bot, rating: o.rating, reward: o.reward, foe: o.foe });
-  const allies: Ally[] = [];
+  const incoming = friendList.filter((f) => f.status === "incoming").length;
 
   return (
     <div className={`app mode-${mode} ${arenaBusy && view === "arena" ? "in-battle" : ""}`}>
@@ -581,6 +621,7 @@ export default function App() {
               <span className="nav-icon">{n.icon}</span>
               <span className="nav-label">{n.label}</span>
               {n.id === "home" && quietBadge(ex, pets, t) && <i className="nav-dot" />}
+              {n.id === "friends" && incoming > 0 && <i className="nav-dot" />}
             </button>
           ))}
         </nav>
@@ -686,6 +727,28 @@ export default function App() {
           is3D={is3D}
         />
       )}
+      {view !== "title" && state && params && view === "friends" && (
+        <Friends
+          api={social}
+          missing={socialMissing}
+          params={params}
+          busy={busy !== null}
+          act={act}
+          onFriends={setFriendList}
+          onView={setViewing}
+          onDemo={() => setMode("demo")}
+          onTeam={(pet, owner) => {
+            setAllies((cur) => (cur.some((a) => a.pet.key === pet.key) ? cur : [{ pet, owner }, ...cur]));
+            setTeamMate(pet.key);
+            try {
+              localStorage.setItem("glimmo-arena-tab", "team");
+            } catch {
+              /* пусто */
+            }
+            go("arena");
+          }}
+        />
+      )}
       {view !== "title" && state && params && view === "shop" && (
         <ShopView
           pet={pet && pet.hatched ? pet : pets.find((p) => p.hatched) ?? null}
@@ -718,6 +781,7 @@ export default function App() {
           onTitle={() => go("title")}
           onReset={() => {
             DemoBackend.reset();
+            DemoSocial.reset();
             try {
               localStorage.removeItem(exKey);
             } catch {
@@ -729,7 +793,7 @@ export default function App() {
         />
       )}
       {view !== "title" && state && params && view === "arena" && (
-        <Arena pets={pets} params={params} outfits={ex.outfits} board={board} rating={ex.rating} wins={ex.wins} losses={ex.losses} onFinish={finishDuel} onBusy={setArenaBusy} pvp={backend as unknown as PvpApi} food={state.food} act={act} allies={allies} onTeamFinish={finishTeam} />
+        <Arena pets={pets} params={params} outfits={ex.outfits} board={board} rating={ex.rating} wins={ex.wins} losses={ex.losses} onFinish={finishDuel} onBusy={setArenaBusy} pvp={backend as unknown as PvpApi} food={state.food} act={act} allies={allies} onTeamFinish={finishTeam} teamMate={teamMate} />
       )}
       {view !== "title" && state && params && view === "home" && (
         <main className="layout">
@@ -1495,6 +1559,15 @@ function HelpModal({ onClose }: { onClose: () => void }) {
           <b>Мини-игры и кристаллы 💎.</b> «Звездопад» и «Где звёздочка?» дают кристаллы, а питомец получает опыт. Ещё кристаллы приносят задания дня, сундук дня и падающие звёзды над сценой — ловите их нажатием.
         </li>
         <li>
+          <b>Арена.</b> Дуэль один на один, бой 2 на 2 (ваши питомцы или питомец друга) и PvP на ставку FOOD. 🛡️ Защита отражает 👊 удар, ✨ стихия пробивает защиту, удар сбивает стихию.
+        </li>
+        <li>
+          <b>Друзья и чат.</b> Отправьте заявку по адресу кошелька, общайтесь в чате и зовите питомца друга напарником. В devnet заявки и сообщения хранит программа glimmo_social.
+        </li>
+        <li>
+          <b>3D.</b> Питомца можно рассмотреть: кнопка 🔍, вращение пальцем, приближение щипком или колесом.
+        </li>
+        <li>
           <b>Гардероб.</b> За кристаллы покупаются шапки, очки и украшения. Питомец иногда чего-то хочет 💭 — исполните желание вовремя и получите бонус.
         </li>
       </ol>
@@ -1682,7 +1755,8 @@ function TitleScreen({
           ["🥚", "Яйцо", "Купите яйцо: это NFT, гены которого не знает никто до вылупления."],
           ["💜", "Забота", "Кормите, играйте, заходите каждый день. От ухода зависит облик взрослого."],
           ["🧬", "Потомство", "Скрещивайте взрослых: гены смешаются, бывают мутации и сияние."],
-          ["⚔️", "Арена", "3D-дуэли питомцев: стихии, приёмы и рейтинг."],
+          ["⚔️", "Арена", "3D-бои один на один и 2 на 2: стихии, приёмы и рейтинг."],
+          ["👥", "Друзья", "Заявки, чат и напарник друга в бою 2 на 2."],
         ].map(([icon, h, text]) => (
           <div key={h} className="title-step">
             <span>{icon}</span>
