@@ -9,11 +9,11 @@ skip-lint = false
 
 [programs.localnet]
 glimmo = "38MLUSPvhevr8aKPJi5UEBiuvLB7RYazGoPm8tazpa1t"
-glimmo_social = "22C1mety4RHXprQdQ9Va68kU1W5U9PEUYKeTS1MwrAYz"
+glimmo_social = "6JdhjwtkpvVjfQaUE86QWrsfb1nGZvboJUv38CgdguP2"
 
 [programs.devnet]
 glimmo = "38MLUSPvhevr8aKPJi5UEBiuvLB7RYazGoPm8tazpa1t"
-glimmo_social = "22C1mety4RHXprQdQ9Va68kU1W5U9PEUYKeTS1MwrAYz"
+glimmo_social = "6JdhjwtkpvVjfQaUE86QWrsfb1nGZvboJUv38CgdguP2"
 
 [provider]
 cluster = "localnet"

@@ -5,7 +5,7 @@
  * IDL can be found at `target/idl/glimmo_social.json`.
  */
 export type GlimmoSocial = {
-  "address": "22C1mety4RHXprQdQ9Va68kU1W5U9PEUYKeTS1MwrAYz",
+  "address": "6JdhjwtkpvVjfQaUE86QWrsfb1nGZvboJUv38CgdguP2",
   "metadata": {
     "name": "glimmoSocial",
     "version": "0.1.0",

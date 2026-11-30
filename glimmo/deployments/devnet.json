@@ -5,6 +5,9 @@
   "treasury": "2adRZByboK24haVkq1TQwx8xCJnsXC5sU2X1h6mrSwBB",
   "foodMint": "2So8tCNpHo4HwpsdSZqirC3fTqzSaxXdSLkYYLzbhomb",
   "admin": "8M5kC8trZv7Mz3yJV5QR9MNwgxHMNG99Z14QoDNr1cTT",
-  "initTx": "5FdmFgnDJXGubo7T2aLmniHAN35a7crYuQtgendc5t4NwTt3fFjLHzvUVGxwwHv3t78GL392ptNLJfTjs1add5gY",
-  "explorer": "https://explorer.solana.com/address/38MLUSPvhevr8aKPJi5UEBiuvLB7RYazGoPm8tazpa1t?cluster=devnet"
+  "initTx": "CxHMVgrSx3NaqiF3TxweSd2pp5jmMnwRr3Nh1rJraVFX44Tt6UKTADW8vkRMaFTnZqwDh27DGjCmMGnyMGu6gmg",
+  "explorer": "https://explorer.solana.com/address/38MLUSPvhevr8aKPJi5UEBiuvLB7RYazGoPm8tazpa1t?cluster=devnet",
+  "programs": {
+    "glimmo_social": "6JdhjwtkpvVjfQaUE86QWrsfb1nGZvboJUv38CgdguP2"
+  }
 }

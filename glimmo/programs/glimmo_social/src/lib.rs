@@ -7,7 +7,7 @@
 //!   и он же получает SOL обратно, когда дружба удаляется.
 use anchor_lang::prelude::*;
 
-declare_id!("22C1mety4RHXprQdQ9Va68kU1W5U9PEUYKeTS1MwrAYz");
+declare_id!("6JdhjwtkpvVjfQaUE86QWrsfb1nGZvboJUv38CgdguP2");
 
 pub const MAX_NAME: usize = 24;
 pub const MAX_TEXT: usize = 140;
