@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Деплой Glimmo в devnet без ручных шагов (его запускает GitHub Actions, см. .github/workflows/glimmo-devnet.yml).
+# Деплой программ Glimmo в devnet без ручных шагов (его запускает GitHub Actions, см. .github/workflows/glimmo-devnet.yml).
+# PROGRAM=glimmo (игра, по умолчанию) или PROGRAM=glimmo_social (друзья и чат).
 #  1. Берёт ключ деплоера из кэша или создаёт новый и набирает devnet SOL через airdrop.
 #  2. Если программы по адресу из declare_id в devnet нет, создаёт новый адрес и прописывает его
 #     в программу, Anchor.toml и IDL сайта. Если есть и наш ключ — её upgrade authority, обновляет код.
 #  3. Собирает программу, деплоит, создаёт игру (devnet-init.ts) и пишет deployments/devnet.json.
-# Можно запустить и у себя: RPC=<devnet RPC> bash scripts/devnet-deploy.sh
+# Можно запустить и у себя: RPC=<devnet RPC> PROGRAM=glimmo bash scripts/devnet-deploy.sh
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -12,7 +13,9 @@ cd "$ROOT"
 RPC="${RPC:-https://api.devnet.solana.com}"
 KEYS="${KEYS_DIR:-$HOME/.config/solana}"
 DEPLOYER="$KEYS/id.json"
-PROGRAM_KEY="$KEYS/glimmo-program.json"
+PROGRAM="${PROGRAM:-glimmo}"
+PROGRAM_KEY="$KEYS/$PROGRAM-program.json"
+LIB="programs/$PROGRAM/src/lib.rs"
 mkdir -p "$KEYS"
 solana config set --url "$RPC" --keypair "$DEPLOYER" >/dev/null
 [ -f "$DEPLOYER" ] || solana-keygen new --no-bip39-passphrase --silent -o "$DEPLOYER"
@@ -21,7 +24,7 @@ echo "Деплоер: $ME"
 
 note() { echo "$1"; [ -n "${GITHUB_STEP_SUMMARY:-}" ] && echo "$1" >> "$GITHUB_STEP_SUMMARY" || true; }
 
-OLD="$(grep -oP 'declare_id!\("\K[^"]+' programs/glimmo/src/lib.rs)"
+OLD="$(grep -oP 'declare_id!\("\K[^"]+' "$LIB")"
 authority_of() { solana program show "$1" --output json 2>/dev/null | grep -oP '"authority":\s*"\K[^"]+' || true; }
 
 AUTH="$(authority_of "$OLD")"
@@ -35,7 +38,7 @@ if [ -z "$AUTH" ]; then
   fi
   MODE=$([ -n "$AUTH" ] && echo upgrade || echo new)
   if [ "$PID" != "$OLD" ]; then
-    sed -i "s/$OLD/$PID/g" programs/glimmo/src/lib.rs Anchor.toml app/src/idl/glimmo.json app/src/idl/glimmo.ts
+    sed -i "s/$OLD/$PID/g" "$LIB" Anchor.toml "app/src/idl/$PROGRAM.json" "app/src/idl/$PROGRAM.ts"
   fi
 elif [ "$AUTH" = "$ME" ]; then
   PID="$OLD"; MODE=upgrade
@@ -43,22 +46,22 @@ else
   note "Программа $OLD уже в devnet (upgrade authority $AUTH), обновлять её этим ключом нельзя. Пропускаю деплой."
   exit 0
 fi
-echo "Программа: $PID, режим: $MODE"
+echo "Программа $PROGRAM: $PID, режим: $MODE"
 
-cargo build-sbf --manifest-path programs/glimmo/Cargo.toml --sbf-out-dir target/deploy
-SO=target/deploy/glimmo.so
+cargo build-sbf --manifest-path "programs/$PROGRAM/Cargo.toml" --sbf-out-dir target/deploy
+SO="target/deploy/$PROGRAM.so"
 if [ "$MODE" = upgrade ]; then
   # Код не менялся — обновлять нечего
-  solana program dump "$PID" /tmp/glimmo-onchain.so >/dev/null
-  if cmp -s <(head -c "$(stat -c %s "$SO")" /tmp/glimmo-onchain.so) "$SO"; then
-    note "Код программы в devnet уже актуален."
+  solana program dump "$PID" "/tmp/$PROGRAM-onchain.so" >/dev/null
+  if cmp -s <(head -c "$(stat -c %s "$SO")" "/tmp/$PROGRAM-onchain.so") "$SO"; then
+    note "Код программы $PROGRAM в devnet уже актуален."
     MODE=same
   fi
 fi
 
 if [ "$MODE" != same ]; then
   # Буфер с постоянным ключом: при сбое запись продолжается с того же места, SOL в буфере не теряются
-  BUFFER="$KEYS/glimmo-buffer.json"
+  BUFFER="$KEYS/$PROGRAM-buffer.json"
   [ -f "$BUFFER" ] || solana-keygen new --no-bip39-passphrase --silent -o "$BUFFER"
   BUF_ADDR="$(solana-keygen pubkey "$BUFFER")"
   # Старые буферы от прерванных попыток закрываем, их SOL возвращаются деплоеру
@@ -101,10 +104,15 @@ if [ "$MODE" != same ]; then
   rm -f "$BUFFER"
 fi
 
-# Создать игру (или обновить параметры)
-mkdir -p target/idl target/types
-cp app/src/idl/glimmo.json target/idl/glimmo.json
-cp app/src/idl/glimmo.ts target/types/glimmo.ts
-ANCHOR_PROVIDER_URL="$RPC" ANCHOR_WALLET="$DEPLOYER" npx ts-node scripts/devnet-init.ts
-note "Glimmo в devnet: https://explorer.solana.com/address/$PID?cluster=devnet"
-echo "PID=$PID" >> "${GITHUB_OUTPUT:-/dev/null}"
+if [ "$PROGRAM" = glimmo ]; then
+  # Создать игру (или обновить параметры)
+  mkdir -p target/idl target/types
+  cp app/src/idl/glimmo.json target/idl/glimmo.json
+  cp app/src/idl/glimmo.ts target/types/glimmo.ts
+  ANCHOR_PROVIDER_URL="$RPC" ANCHOR_WALLET="$DEPLOYER" npx ts-node scripts/devnet-init.ts
+else
+  # Записать адрес программы в deployments/devnet.json
+  node -e 'const f="deployments/devnet.json";const fs=require("fs");const d=fs.existsSync(f)?JSON.parse(fs.readFileSync(f,"utf8")):{};d.programs=d.programs||{};d.programs[process.argv[1]]=process.argv[2];fs.writeFileSync(f,JSON.stringify(d,null,2)+"\n")' "$PROGRAM" "$PID"
+fi
+note "$PROGRAM в devnet: https://explorer.solana.com/address/$PID?cluster=devnet"
+echo "PID_$PROGRAM=$PID" >> "${GITHUB_OUTPUT:-/dev/null}"

@@ -8,6 +8,7 @@ import { ELEMENTS, Fighter, MAX_ENERGY, MAX_ROUNDS, PVP_ROUNDS, MOVE_ICONS, MOVE
 import { Arena3D, webglOk } from "../game/arena3d";
 import { DuelInfo, PvpApi, replayDuel } from "../game/pvp";
 import Pvp from "./Pvp";
+import TeamBattle, { Ally, TeamOutcome } from "./TeamBattle";
 
 export const BOTS = [
   { name: "Новичок", icon: "🌱", rating: 900, dLevel: -1, reward: 12, text: "Ходит наугад" },
@@ -30,6 +31,10 @@ type Props = {
   pvp: PvpApi | null;
   food: number;
   act: (label: string, f: () => Promise<import("../game/model").TxResult>) => Promise<void>;
+  allies: Ally[];
+  onTeamFinish: (o: TeamOutcome) => void;
+  /** питомец друга, которого позвали в команду из чата */
+  teamMate?: string | null;
 };
 
 type CastPet = { dna: number[]; stage: number; form: number; outfit?: Outfit };
@@ -64,7 +69,7 @@ function opponentFor(me: Pet, bot: number, pool: Pet[], params: Params, salt: nu
   };
 }
 
-export default function Arena({ pets, params, outfits, board, rating, wins, losses, onFinish, onBusy, pvp, food, act }: Props) {
+export default function Arena({ pets, params, outfits, board, rating, wins, losses, onFinish, onBusy, pvp, food, act, allies, onTeamFinish, teamMate }: Props) {
   const fighters = pets.filter((p) => p.hatched);
   const [mine, setMine] = useState<string | null>(fighters[0]?.key ?? null);
   const [bot, setBot] = useState(1);
@@ -93,9 +98,9 @@ export default function Arena({ pets, params, outfits, board, rating, wins, loss
   const [battle, setBattle] = useState(0);
   const [cast, setCast] = useState<[CastPet, CastPet] | null>(null);
   const [replay, setReplay] = useState<Replay | null>(null);
-  const [tab, setTab] = useState<"bot" | "pvp">(() => {
+  const [tab, setTab] = useState<"bot" | "team" | "pvp">(() => {
     try {
-      return (localStorage.getItem("glimmo-arena-tab") as "bot" | "pvp") || "bot";
+      return (localStorage.getItem("glimmo-arena-tab") as "bot" | "team" | "pvp") || "bot";
     } catch {
       return "bot";
     }
@@ -277,20 +282,29 @@ export default function Arena({ pets, params, outfits, board, rating, wins, loss
 
   if (phase === "pick") {
     const mf = makeFighter(me);
-    return (
-      <main className="view arena-view">
+    const head = (
+      <>
         <div className="view-head">
           <h1>⚔️ Арена</h1>
-          <p className="muted">Пошаговые 3D-дуэли: приём выбирается одновременно, как в «камень-ножницы-бумага».</p>
+          <p className="muted">Пошаговые 3D-бои: приём выбирается одновременно, как в «камень-ножницы-бумага».</p>
         </div>
         <div className="arena-tabs" role="tablist">
           <button role="tab" aria-selected={tab === "bot"} className={tab === "bot" ? "on" : ""} onClick={() => (sfx.click(), setTab("bot"))}>
-            🤖 Тренировка
+            🤖 Дуэль
+          </button>
+          <button role="tab" aria-selected={tab === "team"} className={tab === "team" ? "on" : ""} onClick={() => (sfx.click(), setTab("team"))}>
+            👥 2 на 2
           </button>
           <button role="tab" aria-selected={tab === "pvp"} className={tab === "pvp" ? "on" : ""} onClick={() => (sfx.click(), setTab("pvp"))}>
             ⚔️ PvP на ставку
           </button>
         </div>
+      </>
+    );
+    if (tab === "team") return <TeamBattle pets={pets} allies={allies} mate={teamMate} params={params} outfits={outfits} rating={rating} head={head} onBusy={onBusy} onFinish={onTeamFinish} />;
+    return (
+      <main className="view arena-view">
+        {head}
         <section className="panel">
           <h2>Ваш боец</h2>
           <div className="pick-row">

@@ -88,6 +88,8 @@ export function buildPet3D(dna: number[], stage: number, form = 0, outfit: Outfi
 
   // глаза
   const eyes = new THREE.Group();
+  eyes.name = "eyes";
+  eyes.userData.y = eyeY;
   body.add(eyes);
   const white = mat(0xffffff, { roughness: 0.2 });
   const pupil = mat(0x120a2a, { roughness: 0.15 });
