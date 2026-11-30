@@ -126,6 +126,9 @@ export class Arena3D {
     sun.shadow.camera.top = 6;
     sun.shadow.camera.bottom = -6;
     s.add(sun);
+    const fill = new THREE.DirectionalLight(0xfff2f8, 0.6);
+    fill.position.set(0, 3, 9);
+    s.add(fill);
     const c1 = new THREE.PointLight(0x5ef2ff, 30, 14);
     c1.position.set(-4.5, 3, 2);
     const c2 = new THREE.PointLight(0xff6ad5, 30, 14);

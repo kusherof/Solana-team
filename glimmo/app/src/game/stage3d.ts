@@ -68,6 +68,9 @@ export class PetStage3D {
     const rimB = new THREE.PointLight(0xff6ad5, 14, 9);
     rimB.position.set(2.6, 2.2, -1.6);
     s.add(rimA, rimB);
+    const fill = new THREE.DirectionalLight(0xfff2f8, 0.7);
+    fill.position.set(0, 1.5, 6);
+    s.add(fill);
 
     // светящийся постамент и мягкая тень
     const disc = new THREE.Mesh(new THREE.CylinderGeometry(1.25, 1.4, 0.16, 64), new THREE.MeshStandardMaterial({ color: 0x241a58, roughness: 0.4, metalness: 0.4 }));
@@ -271,8 +274,7 @@ export class PetStage3D {
     const halo = p.body.getObjectByName("halo");
     if (halo) halo.rotation.z = t;
     if (p.shiny) {
-      const m = p.mats[0];
-      m.emissive.setHSL(((p.hue + t * 40) % 360) / 360, 0.8, 0.35);
+      for (const m of p.mats.slice(0, 2)) m.emissive.setHSL(((p.hue + t * 40) % 360) / 360, 0.8, 0.35);
     }
     const glow = this.turn.getObjectByName("glow") as THREE.Mesh | undefined;
     if (glow) (glow.material as THREE.MeshBasicMaterial).color.setHSL(0.5 + Math.sin(t * 0.6) * 0.15, 1, 0.65);
