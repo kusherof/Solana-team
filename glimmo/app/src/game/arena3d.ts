@@ -1,14 +1,18 @@
-// 3D-арена на Three.js: светящаяся платформа в космосе, два питомца из генов
-// и анимации приёмов. Логика боя живёт в battle.ts, здесь только картинка.
+// 3D-арена на Three.js: светящаяся платформа в космосе, питомцы из генов
+// и анимации приёмов. Бой один на один или 2 на 2. Логика боя живёт в battle.ts и team.ts, здесь только картинка.
 import * as THREE from "three";
 import { buildPet3D, Pet3D } from "./pet3d";
 import { Outfit } from "./extras";
-import { ELEMENTS, Element, RoundResult } from "./battle";
+import { ELEMENTS, Element, Hit, Move, RoundResult } from "./battle";
+import type { TeamRound } from "./team";
 
 export type ArenaPet = { dna: number[]; stage: number; form: number; outfit?: Outfit; element: Element };
 export type FloatFn = (text: string, cls: string, x: number, y: number) => void;
 
 type Tween = { t0: number; dur: number; fn: (k: number) => void; done?: () => void };
+type Unit = { pet: Pet3D; holder: THREE.Group; shield: THREE.Mesh; side: 0 | 1; element: Element; home: THREE.Vector3; ko: boolean; cheer: boolean };
+type Act = { u: number; move: Move; target: number; fizzled: boolean; noEnergy: boolean };
+type GHit = Hit & { to: number; from: number };
 const ease = (k: number) => 1 - (1 - k) ** 3;
 const SIDE_X = 1.9;
 
@@ -16,20 +20,20 @@ export class Arena3D {
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
   private camera = new THREE.PerspectiveCamera(38, 1, 0.1, 200);
-  private pets: [Pet3D, Pet3D];
-  private holders: [THREE.Group, THREE.Group] = [new THREE.Group(), new THREE.Group()];
-  private shields: [THREE.Mesh, THREE.Mesh];
+  private units: Unit[] = [];
   private tweens: Tween[] = [];
   private raf = 0;
   private t0 = performance.now();
   private shake = 0;
-  private ko: [boolean, boolean] = [false, false];
-  private cheer: [boolean, boolean] = [false, false];
   private sparks: THREE.Points;
+  private marker: THREE.Mesh;
+  private markerAt = -1;
   private disposables: { dispose: () => void }[] = [];
   private ro: ResizeObserver;
+  private team: boolean;
 
-  constructor(private host: HTMLElement, a: ArenaPet, b: ArenaPet, private onFloat: FloatFn) {
+  /** a и b — один питомец или команда из двух. Бойцы нумеруются: сначала сторона A, потом B. */
+  constructor(private host: HTMLElement, a: ArenaPet | ArenaPet[], b: ArenaPet | ArenaPet[], private onFloat: FloatFn) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
     this.renderer.shadowMap.enabled = true;
@@ -43,34 +47,47 @@ export class Arena3D {
     s.fog = new THREE.FogExp2(0x0a0720, 0.035);
     this.buildWorld();
 
-    this.pets = [buildPet3D(a.dna, a.stage, a.form, a.outfit), buildPet3D(b.dna, b.stage, b.form, b.outfit)];
-    this.shields = [a, b].map((p) => {
-      const m = new THREE.Mesh(
-        new THREE.SphereGeometry(1.25, 32, 20),
-        new THREE.MeshStandardMaterial({ color: ELEMENTS[p.element].color, emissive: ELEMENTS[p.element].color, emissiveIntensity: 0.8, transparent: true, opacity: 0, depthWrite: false }),
-      );
-      m.position.y = 0.8;
-      m.visible = false;
-      this.track(m);
-      return m;
-    }) as unknown as [THREE.Mesh, THREE.Mesh];
-    for (const i of [0, 1] as const) {
-      const h = this.holders[i];
-      h.position.x = i === 0 ? -SIDE_X : SIDE_X;
-      h.rotation.y = i === 0 ? 0.75 : -0.75;
-      h.add(this.pets[i].root, this.shields[i]);
-      s.add(h);
-      // кольцо стихии под ногами
-      const ring = new THREE.Mesh(
-        new THREE.RingGeometry(0.95, 1.08, 48),
-        new THREE.MeshBasicMaterial({ color: ELEMENTS[[a, b][i].element].color, transparent: true, opacity: 0.85, side: THREE.DoubleSide }),
-      );
-      ring.rotation.x = -Math.PI / 2;
-      ring.position.set(h.position.x, 0.215, 0);
-      ring.name = "ering";
-      this.track(ring);
-      s.add(ring);
-    }
+    const sides = [Array.isArray(a) ? a : [a], Array.isArray(b) ? b : [b]];
+    this.team = sides[0].length > 1 || sides[1].length > 1;
+    sides.forEach((list, side) =>
+      list.forEach((p, slot) => {
+        const pet = buildPet3D(p.dna, p.stage, p.form, p.outfit);
+        const shield = new THREE.Mesh(
+          new THREE.SphereGeometry(1.25, 32, 20),
+          new THREE.MeshStandardMaterial({ color: ELEMENTS[p.element].color, emissive: ELEMENTS[p.element].color, emissiveIntensity: 0.8, transparent: true, opacity: 0, depthWrite: false }),
+        );
+        shield.position.y = 0.8;
+        shield.visible = false;
+        this.track(shield);
+        const dir = side === 0 ? -1 : 1;
+        // в команде первый боец впереди, второй сзади и чуть дальше от центра
+        const home = list.length > 1 ? new THREE.Vector3(dir * (slot === 0 ? 1.45 : 2.45), 0, slot === 0 ? 1.05 : -1.05) : new THREE.Vector3(dir * SIDE_X, 0, 0);
+        const holder = new THREE.Group();
+        holder.position.copy(home);
+        holder.rotation.y = side === 0 ? 0.75 : -0.75;
+        if (list.length > 1) holder.scale.setScalar(0.86);
+        holder.add(pet.root, shield);
+        s.add(holder);
+        // кольцо стихии под ногами
+        const ring = new THREE.Mesh(
+          new THREE.RingGeometry(0.95, 1.08, 48),
+          new THREE.MeshBasicMaterial({ color: ELEMENTS[p.element].color, transparent: true, opacity: 0.85, side: THREE.DoubleSide }),
+        );
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.set(home.x, 0.215, home.z);
+        ring.scale.setScalar(holder.scale.x);
+        ring.name = "ering";
+        this.track(ring);
+        s.add(ring);
+        this.units.push({ pet, holder, shield, side: side as 0 | 1, element: p.element, home, ko: false, cheer: false });
+      }),
+    );
+
+    // метка цели в бою 2 на 2
+    this.marker = this.track(new THREE.Mesh(new THREE.RingGeometry(1.12, 1.24, 6), new THREE.MeshBasicMaterial({ color: 0xffd23f, transparent: true, opacity: 0.9, side: THREE.DoubleSide })));
+    this.marker.rotation.x = -Math.PI / 2;
+    this.marker.visible = false;
+    s.add(this.marker);
 
     // искры, которые медленно поднимаются над ареной
     const n = 120;
@@ -188,6 +205,14 @@ export class Arena3D {
     this.camera.updateProjectionMatrix();
   }
 
+  /** Подсветить цель (номер бойца) или убрать метку (-1). */
+  setTarget(u: number) {
+    this.markerAt = u;
+    const x = this.units[u];
+    this.marker.visible = !!x && !x.ko;
+    if (x) this.marker.position.set(x.home.x, 0.22, x.home.z);
+  }
+
   private loop = () => {
     this.raf = requestAnimationFrame(this.loop);
     const now = performance.now();
@@ -201,24 +226,28 @@ export class Arena3D {
     });
     // камера: медленный облёт, на узком экране отходит дальше
     const aspect = this.camera.aspect;
-    const dist = 8.2 * Math.max(1, 1.2 / aspect);
+    const dist = (this.team ? 9 : 8.2) * Math.max(1, (this.team ? 1.35 : 1.2) / aspect);
     const ang = Math.sin(t * 0.18) * 0.32;
     const sh = this.shake > 0 ? (Math.random() - 0.5) * this.shake : 0;
     this.shake = Math.max(0, this.shake - 0.02);
-    this.camera.position.set(Math.sin(ang) * dist + sh, 3.1 + dist * 0.12 + sh * 0.5, Math.cos(ang) * dist);
-    this.camera.lookAt(0, 0.95, 0);
+    this.camera.position.set(Math.sin(ang) * dist + sh, 3.1 + dist * 0.14 + sh * 0.5, Math.cos(ang) * dist);
+    this.camera.lookAt(0, this.team ? 0.7 : 0.95, 0);
     // дыхание и покачивание
-    for (const i of [0, 1] as const) {
-      const p = this.pets[i];
-      if (this.ko[i]) continue;
+    this.units.forEach((u, i) => {
+      if (u.ko) return;
+      const p = u.pet;
       const ph = t * 2.2 + i * 1.7;
-      const jump = this.cheer[i] ? Math.abs(Math.sin(t * 6)) * 0.6 : 0;
+      const jump = u.cheer ? Math.abs(Math.sin(t * 6 + i)) * 0.6 : 0;
       p.body.position.y = Math.abs(Math.sin(ph)) * 0.06 + jump;
       p.body.scale.set(1 + Math.sin(ph * 2) * 0.015, 1 - Math.sin(ph * 2) * 0.02, 1 + Math.sin(ph * 2) * 0.015);
       const fl = p.body.getObjectByName("flame");
       if (fl) fl.scale.set(1, 0.85 + Math.sin(t * 14 + i) * 0.15, 1);
       const halo = p.body.getObjectByName("halo");
       if (halo) halo.rotation.z = t;
+    });
+    if (this.marker.visible) {
+      this.marker.rotation.z = t * 1.5;
+      (this.marker.material as THREE.MeshBasicMaterial).opacity = 0.55 + Math.sin(t * 6) * 0.35;
     }
     this.scene.traverse((o) => {
       if (o.name === "orb") o.position.y += Math.sin(t * 2 + o.userData.phase) * 0.004;
@@ -240,19 +269,20 @@ export class Arena3D {
   private wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
   /** Экранные координаты точки над питомцем (для цифр урона). */
-  private screenOf(i: 0 | 1, dy = 2) {
-    const v = new THREE.Vector3(this.holders[i].position.x, dy, 0).project(this.camera);
+  private screenOf(u: number, dy = 2) {
+    const h0 = this.units[u].home;
+    const v = new THREE.Vector3(h0.x, dy * this.units[u].holder.scale.y, h0.z).project(this.camera);
     const w = this.host.clientWidth;
     const h = this.host.clientHeight;
     return [((v.x + 1) / 2) * w, ((1 - v.y) / 2) * h] as const;
   }
-  private say(i: 0 | 1, text: string, cls: string, dy = 2.2) {
-    const [x, y] = this.screenOf(i, dy);
+  private say(u: number, text: string, cls: string, dy = 2.2) {
+    const [x, y] = this.screenOf(u, dy);
     this.onFloat(text, cls, x, y);
   }
 
-  private flash(i: 0 | 1) {
-    const mats = this.pets[i].mats;
+  private flash(u: number) {
+    const mats = this.units[u].pet.mats;
     const old = mats.map((m) => [m.emissive.clone(), m.emissiveIntensity] as const);
     return this.tween(380, (k) => {
       mats.forEach((m, j) => {
@@ -262,29 +292,35 @@ export class Arena3D {
     });
   }
 
-  private knock(i: 0 | 1, power: number) {
-    const dir = i === 0 ? -1 : 1;
-    const p = this.pets[i].root;
+  /** Отбросить бойца от того, кто ударил. */
+  private knock(u: number, from: number, power: number) {
+    // направление «от удара» в системе координат питомца (он повёрнут к центру)
+    const d = this.units[u].home.clone().sub(this.units[from].home).setY(0).normalize().applyAxisAngle(new THREE.Vector3(0, 1, 0), -this.units[u].holder.rotation.y);
+    const p = this.units[u].pet.root;
+    const side = this.units[u].side === 0 ? -1 : 1;
     return this.tween(420, (k) => {
       const s = Math.sin(k * Math.PI);
-      p.position.x = dir * s * 0.35 * power;
-      p.rotation.z = -dir * s * 0.25 * power;
+      p.position.x = d.x * s * 0.35 * power;
+      p.position.z = d.z * s * 0.35 * power;
+      p.rotation.z = -side * s * 0.25 * power;
     });
   }
 
-  private dash(i: 0 | 1) {
-    const dir = i === 0 ? 1 : -1;
-    const h = this.holders[i];
-    const x0 = h.position.x;
+  private dash(u: number, target: number) {
+    const h = this.units[u].holder;
+    const from = this.units[u].home;
+    const d = this.units[target].home.clone().sub(from).setY(0);
+    const len = Math.min(1.6, d.length() * 0.45);
+    d.normalize().multiplyScalar(len);
     return this.tween(520, (k) => {
       const s = k < 0.45 ? ease(k / 0.45) : 1 - ease((k - 0.45) / 0.55);
-      h.position.x = x0 + dir * s * 1.6;
-      this.pets[i].root.rotation.x = s * 0.25;
+      h.position.set(from.x + d.x * s, 0, from.z + d.z * s);
+      this.units[u].pet.root.rotation.x = s * 0.25;
     });
   }
 
-  private shield(i: 0 | 1) {
-    const m = this.shields[i];
+  private shieldUp(u: number) {
+    const m = this.units[u].shield;
     const mat = m.material as THREE.MeshStandardMaterial;
     m.visible = true;
     return this.tween(900, (k) => {
@@ -295,21 +331,20 @@ export class Arena3D {
     });
   }
 
-  private projectile(i: 0 | 1, element: Element, broken: boolean) {
-    const color = ELEMENTS[element].color;
+  private projectile(u: number, target: number, broken: boolean) {
+    const color = ELEMENTS[this.units[u].element].color;
     const ball = new THREE.Mesh(new THREE.IcosahedronGeometry(0.28, 1), new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 2.5 }));
     const light = new THREE.PointLight(color, 25, 5);
     ball.add(light);
-    const from = this.holders[i].position.x;
-    const to = this.holders[1 - i].position.x;
-    ball.position.set(from, 1, 0);
+    const from = this.units[u].home;
+    const to = this.units[target].home;
+    ball.position.set(from.x, 1, from.z);
     this.scene.add(ball);
     const trail: THREE.Mesh[] = [];
     let last = 0;
     return this.tween(broken ? 380 : 560, (k) => {
       const kk = broken ? k * 0.5 : k;
-      ball.position.x = from + (to - from) * kk;
-      ball.position.y = 1 + Math.sin(kk * Math.PI) * 0.9;
+      ball.position.set(from.x + (to.x - from.x) * kk, 1 + Math.sin(kk * Math.PI) * 0.9, from.z + (to.z - from.z) * kk);
       ball.rotation.set(k * 8, k * 6, 0);
       if (k - last > 0.08) {
         last = k;
@@ -359,60 +394,92 @@ export class Arena3D {
     });
   }
 
-  /** Проиграть раунд: приёмы, попадания, цифры урона. */
-  async play(r: RoundResult, elements: [Element, Element], energyBefore: [number, number]) {
-    const acts: Promise<void>[] = [];
-    for (const i of [0, 1] as const) {
-      const m = r.moves[i];
-      if (r.fizzled[i] && m === 0 && energyBefore[i] < 2) this.say(i, "мало энергии", "fx-note", 2.6);
-      if (m === 0) acts.push(this.dash(i));
-      else if (m === 1) acts.push(this.shield(i));
-      else acts.push(this.projectile(i, elements[i], r.fizzled[i]));
+  /** Общая анимация раунда: приёмы, попадания, цифры урона. */
+  private async playActs(acts: Act[], hits: GHit[]) {
+    const run: Promise<void>[] = [];
+    for (const a of acts) {
+      if (a.noEnergy) this.say(a.u, "мало энергии", "fx-note", 2.6);
+      if (a.move === 0) run.push(this.dash(a.u, a.target));
+      else if (a.move === 1) run.push(this.shieldUp(a.u));
+      else run.push(this.projectile(a.u, a.target, a.fizzled));
     }
-    await this.wait(r.moves.includes(2) ? 470 : 260);
-    for (const i of [0, 1] as const) {
-      const hits = r.hits[i];
-      if (!hits.length) continue;
-      const total = hits.reduce((s, h) => s + h.dmg, 0);
-      const big = hits.some((h) => h.kind === "special" || h.crit);
-      this.flash(i);
-      this.knock(i, big ? 1.4 : 0.8);
+    await this.wait(acts.some((a) => a.move === 2) ? 470 : 260);
+    const hitUnits = [...new Set(hits.map((h) => h.to))];
+    for (const u of hitUnits) {
+      const mine = hits.filter((h) => h.to === u);
+      const big = mine.some((h) => h.kind === "special" || h.crit);
+      this.flash(u);
+      this.knock(u, mine[0].from, big ? 1.4 : 0.8);
       this.shake = Math.max(this.shake, big ? 0.35 : 0.15);
-      hits.forEach((h, j) =>
-        setTimeout(() => this.say(i, `${h.crit ? "КРИТ " : ""}−${h.dmg}`, h.kind === "special" ? "fx-special" : h.kind === "counter" ? "fx-counter" : h.crit ? "fx-crit" : "fx-dmg"), j * 180),
+      mine.forEach((h, j) =>
+        setTimeout(() => this.say(u, `${h.crit ? "КРИТ " : ""}−${h.dmg}`, h.kind === "special" ? "fx-special" : h.kind === "counter" ? "fx-counter" : h.crit ? "fx-crit" : "fx-dmg"), j * 180),
       );
-      if (total === 0) this.say(i, "мимо", "fx-note");
     }
-    for (const i of [0, 1] as const) if (r.moves[i] === 2 && r.fizzled[i]) this.say(i, "стихия сбита!", "fx-note", 2.6);
-    await Promise.all(acts);
+    for (const a of acts) if (a.move === 2 && a.fizzled) this.say(a.u, "стихия сбита!", "fx-note", 2.6);
+    await Promise.all(run);
     await this.wait(200);
   }
 
-  /** Финал: проигравший падает, победитель прыгает от радости. */
-  finish(w: 0 | 1 | 2, hp: [number, number]) {
-    for (const i of [0, 1] as const) {
-      if (hp[i] <= 0) {
-        this.ko[i] = true;
-        const p = this.pets[i];
-        const dir = i === 0 ? -1 : 1;
-        this.tween(700, (k) => {
-          p.body.rotation.z = -dir * ease(k) * 1.45;
-          p.body.position.y = -ease(k) * 0.35;
-        });
-        this.say(i, "K.O.", "fx-ko", 2.4);
+  /** Раунд дуэли один на один. */
+  async play(r: RoundResult, _elements: [Element, Element], energyBefore: [number, number]) {
+    const acts: Act[] = ([0, 1] as const).map((i) => ({
+      u: i,
+      move: r.moves[i],
+      target: 1 - i,
+      fizzled: r.fizzled[i],
+      noEnergy: r.fizzled[i] && r.moves[i] === 0 && energyBefore[i] < 2,
+    }));
+    const hits: GHit[] = ([0, 1] as const).flatMap((i) => r.hits[i].map((h) => ({ ...h, to: i, from: 1 - i })));
+    await this.playActs(acts, hits);
+  }
+
+  /** Раунд 2 на 2. energyBefore — энергия до раунда, по бойцам (A0, A1, B0, B1). */
+  async playTeam(r: TeamRound, energyBefore: number[]) {
+    const idx = (side: number, slot: number) => side * 2 + slot;
+    const acts: Act[] = [];
+    for (const s of [0, 1])
+      for (const k of [0, 1]) {
+        if (r.out[s][k]) continue;
+        const u = idx(s, k);
+        acts.push({ u, move: r.moves[s][k], target: idx(1 - s, r.targets[s][k]), fizzled: r.fizzled[s][k], noEnergy: r.fizzled[s][k] && r.moves[s][k] === 0 && energyBefore[u] < 2 });
       }
-    }
-    if (w !== 2) {
-      this.cheer[w] = true;
-      this.burst(new THREE.Vector3(this.holders[w].position.x, 2.2, 0), 0xffd23f, 26);
-      this.burst(new THREE.Vector3(this.holders[w].position.x, 1.6, 0), 0xff6ad5, 12);
-    }
+    const hits: GHit[] = r.hits.map((h) => ({ ...h, to: idx(h.to.side, h.to.slot), from: idx(h.from.side, h.from.slot) }));
+    await this.playActs(acts, hits);
+    // упавшие в этом раунде
+    r.hp.forEach((hs, s) => hs.forEach((hp, k) => hp <= 0 && !this.units[idx(s, k)].ko && this.down(idx(s, k))));
+    if (this.markerAt >= 0 && this.units[this.markerAt]?.ko) this.marker.visible = false;
+  }
+
+  private down(u: number) {
+    const x = this.units[u];
+    x.ko = true;
+    const dir = x.side === 0 ? -1 : 1;
+    this.tween(700, (k) => {
+      x.pet.body.rotation.z = -dir * ease(k) * 1.45;
+      x.pet.body.position.y = -ease(k) * 0.35;
+    });
+    this.say(u, "K.O.", "fx-ko", 2.4);
+  }
+
+  /** Финал: проигравшие падают, победители прыгают от радости. hp — по бойцам в порядке A…, B…. */
+  finish(w: 0 | 1 | 2, hp: number[]) {
+    this.marker.visible = false;
+    this.units.forEach((x, u) => {
+      if (hp[u] <= 0 && !x.ko) this.down(u);
+    });
+    if (w !== 2)
+      this.units.forEach((x) => {
+        if (x.side !== w || x.ko) return;
+        x.cheer = true;
+        this.burst(new THREE.Vector3(x.home.x, 2.2, x.home.z), 0xffd23f, 26);
+        this.burst(new THREE.Vector3(x.home.x, 1.6, x.home.z), 0xff6ad5, 12);
+      });
   }
 
   dispose() {
     cancelAnimationFrame(this.raf);
     this.ro.disconnect();
-    this.pets.forEach((p) => p.dispose());
+    this.units.forEach((u) => u.pet.dispose());
     this.disposables.forEach((d) => d.dispose());
     this.renderer.dispose();
     this.renderer.domElement.remove();

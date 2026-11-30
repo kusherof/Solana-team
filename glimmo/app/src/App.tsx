@@ -42,6 +42,7 @@ import {
 import { setSound, sfx, soundOn } from "./game/sound";
 import { Cups, Starfall } from "./components/MiniGames";
 import Arena, { DuelOutcome } from "./components/Arena";
+import type { Ally, TeamOutcome } from "./components/TeamBattle";
 import { CopyButton, DevnetGuide, IS_MOBILE, TokensCard } from "./components/DevnetGuide";
 import { Pet3DView, has3D, use3D } from "./components/Pet3D";
 import type { PetStage3D, Reaction } from "./game/stage3d";
@@ -517,6 +518,10 @@ export default function App() {
     pushLog(`Арена: ${o.result === 0 ? "победа" : o.result === 1 ? "поражение" : "ничья"} против ${o.foe} · +${o.reward} 💎`, o.result !== 1);
   };
 
+  // Бой 2 на 2: та же награда и рейтинг тренировок, что у дуэли
+  const finishTeam = (o: TeamOutcome) => finishDuel({ petKey: "", result: o.result, bot: o.bot, rating: o.rating, reward: o.reward, foe: o.foe });
+  const allies: Ally[] = [];
+
   return (
     <div className={`app mode-${mode} ${arenaBusy && view === "arena" ? "in-battle" : ""}`}>
       <div className="bg-orbs" aria-hidden>
@@ -724,7 +729,7 @@ export default function App() {
         />
       )}
       {view !== "title" && state && params && view === "arena" && (
-        <Arena pets={pets} params={params} outfits={ex.outfits} board={board} rating={ex.rating} wins={ex.wins} losses={ex.losses} onFinish={finishDuel} onBusy={setArenaBusy} pvp={backend as unknown as PvpApi} food={state.food} act={act} />
+        <Arena pets={pets} params={params} outfits={ex.outfits} board={board} rating={ex.rating} wins={ex.wins} losses={ex.losses} onFinish={finishDuel} onBusy={setArenaBusy} pvp={backend as unknown as PvpApi} food={state.food} act={act} allies={allies} onTeamFinish={finishTeam} />
       )}
       {view !== "title" && state && params && view === "home" && (
         <main className="layout">
