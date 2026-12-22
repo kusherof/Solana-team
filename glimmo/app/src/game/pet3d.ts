@@ -65,6 +65,8 @@ export type Pet3D = {
   talk: (sec: number) => void;
   /** отряхнуться: после воды и дождя */
   shake: () => void;
+  /** густота меха: 1, 0.5 или 0.25. Издали разницы не видно, а рисовать легче */
+  fluff: (k: number) => void;
   dispose: () => void;
 };
 
@@ -382,8 +384,11 @@ export function buildPet3D(dna: number[], stage: number, form = 0, outfit: Outfi
   bodyMesh.frustumCulled = false;
   body.add(bodyMesh);
   bodyMesh.bind(skeleton, new THREE.Matrix4());
+  let fluff = (_k: number) => {};
   if (plan.furLen > 0) {
     const fg = furGeometry(data, Q[quality].layers);
+    const all = fg.index!.count;
+    fluff = (k) => fg.setDrawRange(0, Math.round(all * k));
     geos.push(fg);
     const fm = new THREE.MeshPhysicalMaterial({ color: 0xffffff, vertexColors: true, emissive: C.main.clone().multiplyScalar(0.05), ...skinOpt, roughness: 1, alphaToCoverage: true });
     patch(fm, u, true);
@@ -1162,6 +1167,7 @@ export function buildPet3D(dna: number[], stage: number, form = 0, outfit: Outfi
     update,
     emote: (k) => (emoteReq = k),
     talk: (sec) => (talkTill = clock + sec),
+    fluff,
     shake: () => (habit = { k: "shake", t0: clock }),
     dispose: () => {
       geos.forEach((g) => g.dispose());

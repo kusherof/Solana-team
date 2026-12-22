@@ -120,6 +120,7 @@ function Cover({ picKey, hidden, onKnown, children }: { picKey: string; hidden: 
   const [gone, setGone] = useState(false);
   useEffect(() => {
     let on = true;
+    setPic(undefined);
     loadPic(`stage|${picKey}`).then((v) => {
       if (!on) return;
       const cut = v?.indexOf("|") ?? -1;
@@ -133,7 +134,7 @@ function Cover({ picKey, hidden, onKnown, children }: { picKey: string; hidden: 
       on = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [picKey]);
   useEffect(() => {
     if (!hidden) return;
     const t = setTimeout(() => setGone(true), 500);

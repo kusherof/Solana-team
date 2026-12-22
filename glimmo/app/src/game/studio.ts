@@ -38,6 +38,13 @@ export function studioLights(s: THREE.Scene, shadow = 1024, fill = 1) {
   return key;
 }
 
+export function resizeShadow(l: THREE.DirectionalLight, size: number) {
+  if (l.shadow.mapSize.x === size) return;
+  l.shadow.mapSize.setScalar(size);
+  l.shadow.map?.dispose();
+  l.shadow.map = null;
+}
+
 /** Тяжёлая работа ждёт паузы, чтобы кнопки отвечали сразу. */
 export function whenIdle(f: () => void, timeout = 1200): () => void {
   if (typeof requestIdleCallback === "function") {
@@ -55,7 +62,7 @@ const idle = () => new Promise<void>((ok) => whenIdle(ok, 500));
 export async function warmUp(r: THREE.WebGLRenderer, s: THREE.Scene, c: THREE.Camera) {
   r.debug.checkShaderErrors = import.meta.env.DEV;
   r.compile(s, c);
-  const until = performance.now() + 4000;
+  const until = performance.now() + 6000;
   const ready = () => ((r.info.programs ?? []) as unknown as { isReady(): boolean }[]).every((p) => p.isReady());
   while (!ready() && performance.now() < until) await new Promise((ok) => setTimeout(ok, 16));
 }
@@ -73,6 +80,11 @@ export const portraitKey = (p: Portrait) => `${p.dna.join()}|${p.stage}|${p.form
 export const portraitReady = (k: string) => done.get(k);
 
 function open() {
+  // видеокарта сбросила сцену: заводим новую, иначе портреты выйдут пустыми
+  if (studio?.r.getContext().isContextLost()) {
+    studio.r.dispose();
+    studio = undefined;
+  }
   if (studio !== undefined) return studio;
   try {
     const r = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
@@ -165,6 +177,7 @@ async function shoot(p: Portrait): Promise<string | undefined> {
     await warmUp(st.r, st.s, st.c);
     await idle();
     st.r.render(st.s, st.c);
+    if (st.r.getContext().isContextLost()) return;
     return st.r.domElement.toDataURL("image/webp", 0.92);
   } finally {
     st.s.remove(pet.root);

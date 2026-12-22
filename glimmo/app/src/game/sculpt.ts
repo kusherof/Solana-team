@@ -386,7 +386,12 @@ export function furGeometry(d: SculptData, layers: number): THREE.BufferGeometry
   for (let l = 0; l < layers; l++) layer.fill((l + 1) / layers, l * n, (l + 1) * n);
   g.setAttribute("aLayer", new THREE.BufferAttribute(layer, 1));
   const idx = new Uint32Array(tri.length * layers);
-  for (let l = 0; l < layers; l++) for (let i = 0; i < tri.length; i++) idx[l * tri.length + i] = map[tri[i]] + l * n;
+  // порядок слоёв: каждый четвёртый, затем через один, затем остальные — издали можно рисовать только начало
+  const rank = (l: number) => ((l + 1) % 4 === 0 ? 0 : (l + 1) % 2 === 0 ? 1 : 2);
+  const order = Array.from({ length: layers }, (_, l) => l).sort((a, b) => rank(a) - rank(b) || a - b);
+  order.forEach((l, k) => {
+    for (let i = 0; i < tri.length; i++) idx[k * tri.length + i] = map[tri[i]] + l * n;
+  });
   g.setIndex(new THREE.BufferAttribute(idx, 1));
   return g;
 }

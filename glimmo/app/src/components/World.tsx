@@ -6,7 +6,7 @@ import { Pet, Params, TxResult, now, stageOf } from "../game/model";
 import { basePet } from "../game/demo";
 import { BOTS, Friend, Msg, SocialApi, botPets, botReply, shortAddr, textOk } from "../game/social";
 import { Extras, Outfit, SHARD_CAP, WorldAct, skyChestReady } from "../game/extras";
-import { Avatar, Controls, Near, Quality, RELICS, World3D } from "../game/world3d";
+import { Avatar, Controls, MouseLook, Near, Quality, RELICS, World3D } from "../game/world3d";
 import { ZONES, ZoneId, terrainPicture } from "../game/nature";
 import { Channel, MAX_CHAT, NetState, Profile, WorldNet, cleanText, tidy } from "../game/net";
 import type { Emote } from "../game/pet3d";
@@ -59,9 +59,10 @@ function readControls(): Controls {
       quality: v.quality === "high" || v.quality === "low" ? v.quality : "auto",
       sens: typeof v.sens === "number" ? Math.min(2, Math.max(0.4, v.sens)) : 1,
       invert: v.invert === true,
+      mouse: v.mouse === "drag" ? "drag" : "hover",
     };
   } catch {
-    return { quality: "auto", sens: 1, invert: false };
+    return { quality: "auto", sens: 1, invert: false, mouse: "hover" };
   }
 }
 const read = (k: string) => {
@@ -274,6 +275,8 @@ function Island({ me, who, online, ex, mode, api, busy, act, onEvent, onTalk, on
     write("glimmo-controls", JSON.stringify(ctl));
     world.current?.setControls(ctl);
   }, [ctl]);
+  // пока открыта справка, питомец и камера стоят на месте
+  useEffect(() => world.current?.setPaused(help && ready), [help, ready]);
   const [gain, setGain] = useState<{ text: string; key: number } | null>(null);
   const [rod, setRod] = useState<"wait" | "bite" | null>(null);
   const [run, setRun] = useState<{ t: number; at: number; of: number } | null>(null);
@@ -395,7 +398,6 @@ function Island({ me, who, online, ex, mode, api, busy, act, onEvent, onTalk, on
       );
       world.current = w;
       w.setControls(readControls());
-      setReady(true);
       for (const r of residents) w.addNpc(r.id, { ...r.prof, name: r.bot.name }, r.zone);
       if (import.meta.env.DEV) (window as any).__world = w;
       const mate = pets.filter((p) => p.hatched && p.name !== me.name)[0];
@@ -884,7 +886,9 @@ function Island({ me, who, online, ex, mode, api, busy, act, onEvent, onTalk, on
                 <li>
                   <kbd>Пробел</kbd> — прыжок: держите дольше — выше, дважды — двойной
                 </li>
-                <li>Ведите мышью с зажатой кнопкой или <kbd>Q</kbd> <kbd>R</kbd> — оглядеться, колесо — приблизить</li>
+                <li>
+                  {ctl.mouse === "hover" ? "Просто ведите мышью — камера идёт за курсором, у края экрана поворачивает дальше." : "Ведите мышью с зажатой кнопкой — оглядеться."} Ещё можно <kbd>Q</kbd> <kbd>R</kbd>, колесо — приблизить
+                </li>
                 <li>
                   <kbd>E</kbd> — действие, <kbd>Enter</kbd> — чат, <kbd>M</kbd> — карта, <kbd>1</kbd>–<kbd>6</kbd> — эмоции
                 </li>
@@ -902,6 +906,18 @@ function Island({ me, who, online, ex, mode, api, busy, act, onEvent, onTalk, on
                 <span>Перевернуть камеру по вертикали</span>
                 <input type="checkbox" checked={ctl.invert} onChange={(e) => setCtl({ ...ctl, invert: e.target.checked })} />
               </label>
+              {!touch && (
+                <div>
+                  <span>Камера мышью</span>
+                  <div className="seg">
+                    {(["hover", "drag"] as MouseLook[]).map((q) => (
+                      <button key={q} type="button" className={ctl.mouse === q ? "on" : ""} aria-pressed={ctl.mouse === q} onClick={() => setCtl({ ...ctl, mouse: q })}>
+                        {{ hover: "За курсором", drag: "С зажатой кнопкой" }[q]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
               <div>
                 <span>Картинка</span>
                 <div className="seg">
