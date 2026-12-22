@@ -1,7 +1,10 @@
-// 3D-арена на Three.js: светящаяся платформа в космосе, питомцы из генов
+// 3D-арена на Three.js: каменный круг на парящем острове, питомцы из генов
 // и анимации приёмов. Бой один на один или 2 на 2. Логика боя живёт в battle.ts и team.ts, здесь только картинка.
 import * as THREE from "three";
-import { buildPet3D, Pet3D } from "./pet3d";
+import { autoQuality, buildPet3D, Pet3D } from "./pet3d";
+import { Islet, makeIslet } from "./diorama";
+import { daylight, makeShared, makeSky } from "./nature";
+import { envFor, studioLights } from "./studio";
 import { Outfit } from "./extras";
 import { ELEMENTS, Element, Hit, Move, RoundResult } from "./battle";
 import type { TeamRound } from "./team";
@@ -31,6 +34,9 @@ export class Arena3D {
   private disposables: { dispose: () => void }[] = [];
   private ro: ResizeObserver;
   private team: boolean;
+  private islets: Islet[] = [];
+  private shared = makeShared();
+  private last = 0;
 
   /** a и b — один питомец или команда из двух. Бойцы нумеруются: сначала сторона A, потом B. */
   constructor(private host: HTMLElement, a: ArenaPet | ArenaPet[], b: ArenaPet | ArenaPet[], private onFloat: FloatFn) {
@@ -38,20 +44,18 @@ export class Arena3D {
     this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMapping = THREE.NeutralToneMapping;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     host.appendChild(this.renderer.domElement);
 
     const s = this.scene;
-    s.background = new THREE.Color(0x0a0720);
-    s.fog = new THREE.FogExp2(0x0a0720, 0.035);
     this.buildWorld();
 
     const sides = [Array.isArray(a) ? a : [a], Array.isArray(b) ? b : [b]];
     this.team = sides[0].length > 1 || sides[1].length > 1;
     sides.forEach((list, side) =>
       list.forEach((p, slot) => {
-        const pet = buildPet3D(p.dna, p.stage, p.form, p.outfit);
+        const pet = buildPet3D(p.dna, p.stage, p.form, p.outfit ?? {}, autoQuality());
         const shield = new THREE.Mesh(
           new THREE.SphereGeometry(1.25, 32, 20),
           new THREE.MeshStandardMaterial({ color: ELEMENTS[p.element].color, emissive: ELEMENTS[p.element].color, emissiveIntensity: 0.8, transparent: true, opacity: 0, depthWrite: false }),
@@ -116,88 +120,67 @@ export class Arena3D {
 
   private buildWorld() {
     const s = this.scene;
-    s.add(new THREE.HemisphereLight(0x9c8cff, 0x1a1030, 0.9));
-    const sun = new THREE.DirectionalLight(0xffffff, 1.6);
-    sun.position.set(3, 9, 6);
-    sun.castShadow = true;
-    sun.shadow.mapSize.set(1024, 1024);
-    sun.shadow.camera.left = -6;
-    sun.shadow.camera.right = 6;
-    sun.shadow.camera.top = 6;
-    sun.shadow.camera.bottom = -6;
-    s.add(sun);
-    const fill = new THREE.DirectionalLight(0xfff2f8, 0.6);
-    fill.position.set(0, 3, 9);
-    s.add(fill);
-    const c1 = new THREE.PointLight(0x5ef2ff, 30, 14);
-    c1.position.set(-4.5, 3, 2);
-    const c2 = new THREE.PointLight(0xff6ad5, 30, 14);
-    c2.position.set(4.5, 3, 2);
-    s.add(c1, c2);
+    s.environment = envFor(this.renderer);
+    s.environmentIntensity = 0.55;
+    const key = studioLights(s, 1024);
+    key.position.set(3, 7, 6);
+    Object.assign(key.shadow.camera, { left: -5, right: 5, top: 5, bottom: -5, far: 22 });
+    key.shadow.camera.updateProjectionMatrix();
 
-    // платформа
-    const base = this.track(new THREE.Mesh(new THREE.CylinderGeometry(4.3, 4.7, 0.42, 72), new THREE.MeshStandardMaterial({ color: 0x1b1440, roughness: 0.6, metalness: 0.3 })));
-    base.receiveShadow = true;
-    s.add(base);
-    const top = this.track(new THREE.Mesh(new THREE.CircleGeometry(4.2, 72), new THREE.MeshStandardMaterial({ color: 0x241a58, roughness: 0.35, metalness: 0.4 })));
-    top.rotation.x = -Math.PI / 2;
-    top.position.y = 0.212;
-    top.receiveShadow = true;
-    s.add(top);
-    const glow = (r: number, w: number, color: number, y = 0.214) => {
-      const m = this.track(new THREE.Mesh(new THREE.RingGeometry(r, r + w, 96), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, side: THREE.DoubleSide })));
+    // вечернее небо острова со звёздами
+    const day = daylight(0.8);
+    this.shared.uNight.value = 0.75;
+    const sky = makeSky(this.shared);
+    sky.u.top.value.copy(day.top);
+    sky.u.mid.value.copy(day.mid);
+    sky.u.hor.value.copy(day.hor);
+    this.shared.uSunC.value.copy(day.sun);
+    this.shared.uFog.value.copy(day.fog);
+    this.shared.uSun.value.set(-0.7, 0.28, -0.75).normalize();
+    this.track(sky.mesh);
+    s.add(sky.mesh);
+
+    // большой остров с каменным кругом и маленькие вдали
+    const main = makeIslet({ r: 5.3, blades: 5200, seed: 12, court: 4.05 });
+    main.root.position.y = 0.13;
+    this.islets.push(main);
+    s.add(main.root);
+    [
+      [-9, -1.6, -11, 1.5],
+      [8.5, 0.6, -14, 1.8],
+      [-3.5, 2.6, -19, 1.3],
+      [14, -2.4, -9, 1.2],
+      [-15, 1.4, -17, 1.7],
+    ].forEach(([x, y, z, r], i) => {
+      const it = makeIslet({ r, blades: 420, seed: 21 + i });
+      it.root.position.set(x, y, z);
+      it.root.userData.y = y;
+      this.islets.push(it);
+      s.add(it.root);
+    });
+    const glow = (r: number, w: number, color: number) => {
+      const m = this.track(new THREE.Mesh(new THREE.RingGeometry(r, r + w, 96), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.75, side: THREE.DoubleSide })));
       m.rotation.x = -Math.PI / 2;
-      m.position.y = y;
+      m.position.y = 0.214;
       s.add(m);
-      return m;
     };
-    glow(4.05, 0.08, 0x5ef2ff);
-    glow(2.6, 0.03, 0x7a5cff).name = "spin";
-    glow(0.4, 0.04, 0xff6ad5);
-    const edge = this.track(new THREE.Mesh(new THREE.TorusGeometry(4.5, 0.05, 8, 96), new THREE.MeshBasicMaterial({ color: 0xff6ad5 })));
-    edge.rotation.x = Math.PI / 2;
-    edge.position.y = -0.05;
-    s.add(edge);
+    glow(3.92, 0.06, 0x5ef2ff);
 
-    // колонны с огоньками
-    // только по задней дуге, чтобы колонны не заслоняли бойцов
-    for (let i = 0; i < 7; i++) {
-      const a = Math.PI * (1.02 + (i / 6) * 0.96);
-      const x = Math.cos(a) * 6.4;
-      const z = Math.sin(a) * 6.4 - 0.5;
-      const h = 2.2 + (i % 2) * 0.8;
-      const col = this.track(new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.3, h, 16), new THREE.MeshStandardMaterial({ color: 0x2a2060, roughness: 0.5 })));
-      col.position.set(x, h / 2 - 0.2, z);
-      col.castShadow = true;
-      s.add(col);
-      const color = i % 2 ? 0xff6ad5 : 0x5ef2ff;
-      const orb = this.track(new THREE.Mesh(new THREE.SphereGeometry(0.22, 16, 12), new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 2 })));
-      orb.position.set(x, h + 0.05, z);
+    // светильники по задней дуге, чтобы не заслонять бойцов
+    for (let i = 0; i < 6; i++) {
+      const a = Math.PI * (1.08 + (i / 5) * 0.84);
+      const x = Math.cos(a) * 4.55;
+      const z = Math.sin(a) * 4.55;
+      const post = this.track(new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.08, 1.5, 12), new THREE.MeshStandardMaterial({ color: 0x4a3230, roughness: 0.8 })));
+      post.position.set(x, 0.85, z);
+      post.castShadow = true;
+      const color = i % 2 ? 0xffc46a : 0xff9ad5;
+      const orb = this.track(new THREE.Mesh(new THREE.SphereGeometry(0.2, 20, 14), new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 1.6 })));
+      orb.position.set(x, 1.7, z);
       orb.name = "orb";
       orb.userData.phase = i;
-      s.add(orb);
+      s.add(post, orb);
     }
-
-    // звёзды
-    const n = 700;
-    const pos = new Float32Array(n * 3);
-    for (let i = 0; i < n; i++) {
-      const v = new THREE.Vector3().randomDirection().multiplyScalar(30 + Math.random() * 25);
-      v.y = Math.abs(v.y) * 0.8 - 4;
-      pos.set([v.x, v.y, v.z], i * 3);
-    }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-    s.add(this.track(new THREE.Points(g, new THREE.PointsMaterial({ color: 0xffffff, size: 0.18, sizeAttenuation: true, fog: false }))));
-
-    // планета вдали
-    const planet = this.track(new THREE.Mesh(new THREE.SphereGeometry(5, 32, 24), new THREE.MeshStandardMaterial({ color: 0x7a5cff, emissive: 0x3a1f9a, emissiveIntensity: 0.6, roughness: 0.9, fog: false })));
-    planet.position.set(-16, 9, -34);
-    s.add(planet);
-    const pring = this.track(new THREE.Mesh(new THREE.RingGeometry(6.5, 8.5, 64), new THREE.MeshBasicMaterial({ color: 0xff9ad5, transparent: true, opacity: 0.35, side: THREE.DoubleSide, fog: false })));
-    pring.position.copy(planet.position);
-    pring.rotation.set(1.2, 0.3, 0);
-    s.add(pring);
   }
 
   private resize() {
@@ -235,18 +218,18 @@ export class Arena3D {
     this.shake = Math.max(0, this.shake - 0.02);
     this.camera.position.set(Math.sin(ang) * dist + sh, 3.1 + dist * 0.14 + sh * 0.5, Math.cos(ang) * dist);
     this.camera.lookAt(0, this.team ? 0.7 : 0.95, 0);
-    // дыхание и покачивание
+    // питомцы живут своими движениями, победители прыгают
+    const dt = Math.min(0.05, (now - (this.last || now)) / 1000);
+    this.last = now;
     this.units.forEach((u, i) => {
       if (u.ko) return;
-      const p = u.pet;
-      const ph = t * 2.2 + i * 1.7;
-      const jump = u.cheer ? Math.abs(Math.sin(t * 6 + i)) * 0.6 : 0;
-      p.body.position.y = Math.abs(Math.sin(ph)) * 0.06 + jump;
-      p.body.scale.set(1 + Math.sin(ph * 2) * 0.015, 1 - Math.sin(ph * 2) * 0.02, 1 + Math.sin(ph * 2) * 0.015);
-      const fl = p.body.getObjectByName("flame");
-      if (fl) fl.scale.set(1, 0.85 + Math.sin(t * 14 + i) * 0.15, 1);
-      const halo = p.body.getObjectByName("halo");
-      if (halo) halo.rotation.z = t;
+      u.pet.root.position.y = 0.2 + (u.cheer ? Math.abs(Math.sin(t * 6 + i)) * 0.5 : 0);
+      u.pet.update({ t: t + i * 1.7, dt });
+    });
+    this.shared.uTime.value = t;
+    this.islets.forEach((q, i) => {
+      q.update(t);
+      if (i) q.root.position.y = q.root.userData.y + Math.sin(t * 0.5 + i * 2) * 0.18;
     });
     if (this.marker.visible) {
       this.marker.rotation.z = t * 1.5;
@@ -254,7 +237,6 @@ export class Arena3D {
     }
     this.scene.traverse((o) => {
       if (o.name === "orb") o.position.y += Math.sin(t * 2 + o.userData.phase) * 0.004;
-      else if (o.name === "spin") o.rotation.z = t * 0.3;
     });
     const sp = this.sparks.geometry.getAttribute("position") as THREE.BufferAttribute;
     for (let i = 0; i < sp.count; i++) {
@@ -458,8 +440,8 @@ export class Arena3D {
     x.ko = true;
     const dir = x.side === 0 ? -1 : 1;
     this.tween(700, (k) => {
-      x.pet.body.rotation.z = -dir * ease(k) * 1.45;
-      x.pet.body.position.y = -ease(k) * 0.35;
+      x.pet.root.rotation.z = -dir * ease(k) * 1.45;
+      x.pet.root.position.y = 0.2 + ease(k) * 0.18;
     });
     this.say(u, "K.O.", "fx-ko", 2.4);
   }
@@ -474,6 +456,7 @@ export class Arena3D {
       this.units.forEach((x) => {
         if (x.side !== w || x.ko) return;
         x.cheer = true;
+        x.pet.emote("dance");
         this.burst(new THREE.Vector3(x.home.x, 2.2, x.home.z), 0xffd23f, 26);
         this.burst(new THREE.Vector3(x.home.x, 1.6, x.home.z), 0xff6ad5, 12);
       });
@@ -484,7 +467,9 @@ export class Arena3D {
     this.ro.disconnect();
     this.units.forEach((u) => u.pet.dispose());
     this.disposables.forEach((d) => d.dispose());
+    this.islets.forEach((q) => q.dispose());
     this.renderer.dispose();
+    this.renderer.forceContextLoss();
     this.renderer.domElement.remove();
   }
 }

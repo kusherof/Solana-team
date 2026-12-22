@@ -1,7 +1,8 @@
 // Витрина: 24 случайных ДНК — показывает, насколько разными бывают Глиммы.
 import { useState } from "react";
 import PetSvg from "./PetSvg";
-import { BODY_NAMES, randomBytes, traits } from "../game/model";
+import { randomBytes, traits } from "../game/model";
+import { SPECIES, lookOf } from "../game/species";
 
 export default function Gallery() {
   const [seed, setSeed] = useState(0);
@@ -19,7 +20,7 @@ export default function Gallery() {
         {dnas.map((d, i) => (
           <div key={`${seed}-${i}`} className="panel gallery-item">
             <PetSvg dna={d} stage={i % 6 === 5 ? 2 : 3} size={150} />
-            <span className="muted small">{BODY_NAMES[traits(d).body]}{traits(d).shiny ? " ✦" : ""}</span>
+            <span className="muted small">{SPECIES[lookOf(d).species].name}{traits(d).shiny ? " ✦" : ""}</span>
           </div>
         ))}
       </div>

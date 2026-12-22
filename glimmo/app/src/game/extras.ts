@@ -21,7 +21,7 @@ export const ACCESSORIES: Accessory[] = [
 export const accById = (id?: string) => ACCESSORIES.find((a) => a.id === id);
 export type Outfit = Partial<Record<Slot, string>>;
 
-export type QuestKind = "feed" | "play" | "starfall" | "starScore" | "cups" | "pat" | "food" | "catch" | "duel" | "duelWin";
+export type QuestKind = "feed" | "play" | "starfall" | "starScore" | "cups" | "pat" | "food" | "catch" | "duel" | "duelWin" | "shards" | "zones" | "chat";
 export type Quest = { id: string; kind: QuestKind; goal: number; reward: number; text: string; progress: number; claimed: boolean };
 
 const QUEST_POOL: Omit<Quest, "id" | "progress" | "claimed">[] = [
@@ -35,6 +35,9 @@ const QUEST_POOL: Omit<Quest, "id" | "progress" | "claimed">[] = [
   { kind: "catch", goal: 2, reward: 12, text: "Поймать 2 падающие звезды над сценой" },
   { kind: "duel", goal: 2, reward: 14, text: "Провести 2 дуэли на арене" },
   { kind: "duelWin", goal: 1, reward: 16, text: "Победить на арене" },
+  { kind: "shards", goal: 15, reward: 14, text: "Собрать 15 осколков в открытом мире" },
+  { kind: "zones", goal: 4, reward: 14, text: "Побывать в 4 местах острова" },
+  { kind: "chat", goal: 1, reward: 6, text: "Поговорить с кем-нибудь в мире" },
 ];
 
 export type Achievement = { id: string; name: string; text: string; icon: string };
@@ -50,10 +53,16 @@ export const ACHIEVEMENTS: Achievement[] = [
   { id: "first-win", name: "Первая кровь", text: "Победить на арене", icon: "⚔️" },
   { id: "champ", name: "Гроза чемпионов", text: "Победить «Чемпиона»", icon: "👑" },
   { id: "wins-10", name: "Гладиатор", text: "10 побед на арене", icon: "🏆" },
+  { id: "zones-7", name: "Путешественник", text: "Побывать во всех местах острова", icon: "🗺️" },
+  { id: "sky-chest", name: "Выше облаков", text: "Открыть сундук на парящих островах", icon: "☁️" },
+  { id: "relics-8", name: "Искатель сокровищ", text: "Найти 8 золотых Глиммов", icon: "🏺" },
   { id: "rating-1100", name: "Восходящая звезда", text: "Рейтинг арены 1100", icon: "📈" },
 ];
 
+/** Успехи в открытом мире. */
+export type WorldLog = { relics: number[]; zones: string[]; day: string; shards: number; todayZones: string[]; chestDay: string };
 export type Extras = {
+  world: WorldLog;
   crystals: number;
   day: string;
   quests: Quest[];
@@ -88,6 +97,7 @@ function rollQuests(day: string): Quest[] {
 }
 
 const fresh = (): Extras => ({
+  world: { relics: [], zones: [], day: today(), shards: 0, todayZones: [], chestDay: "" },
   crystals: 20,
   day: today(),
   quests: rollQuests(today()),
@@ -111,6 +121,7 @@ export function loadExtras(key: string): Extras {
   } catch {
     e = fresh();
   }
+  if (e.world.day !== today()) e = { ...e, world: { ...e.world, day: today(), shards: 0, todayZones: [] } };
   if (e.day !== today()) e = { ...e, day: today(), quests: rollQuests(today()) };
   return e;
 }
@@ -142,6 +153,43 @@ export function openChest(e: Extras): { e: Extras; reward: number } {
   const streak = e.chestDay === yesterday() ? e.chestStreak + 1 : 1;
   const reward = 10 + Math.min(streak, 7) * 5;
   return { e: { ...e, chestDay: today(), chestStreak: streak, crystals: e.crystals + reward }, reward };
+}
+
+/** Сундук на вершине парящих островов: тоже раз в день, но до него надо допрыгать. */
+export const SKY_REWARD = 30;
+export const RELIC_REWARD = 15;
+/** Осколки: +1 💎 за каждые 3, не больше 90 осколков в день. */
+export const SHARD_CAP = 90;
+export const skyChestReady = (e: Extras) => e.world.chestDay !== today();
+export type WorldGain = { e: Extras; gems: number; done: Quest[] };
+export function worldEvent(e: Extras, ev: { shard: true } | { zone: string } | { relic: number } | { chest: true }): WorldGain {
+  const w = { ...e.world };
+  let gems = 0;
+  let done: Quest[] = [];
+  if ("shard" in ev) {
+    w.shards++;
+    if (w.shards <= SHARD_CAP && w.shards % 3 === 0) gems = 1;
+    const r = track(e, "shards");
+    e = r.e;
+    done = r.done;
+  } else if ("zone" in ev) {
+    if (!w.zones.includes(ev.zone)) w.zones = [...w.zones, ev.zone];
+    if (!w.todayZones.includes(ev.zone)) {
+      w.todayZones = [...w.todayZones, ev.zone];
+      const r = track(e, "zones");
+      e = r.e;
+      done = r.done;
+    }
+  } else if ("relic" in ev) {
+    if (!w.relics.includes(ev.relic)) {
+      w.relics = [...w.relics, ev.relic];
+      gems = RELIC_REWARD;
+    }
+  } else if (skyChestReady(e)) {
+    w.chestDay = today();
+    gems = SKY_REWARD;
+  }
+  return { e: { ...e, world: w, crystals: e.crystals + gems }, gems, done };
 }
 
 export function unlock(e: Extras, id: string): { e: Extras; got?: Achievement } {

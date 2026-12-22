@@ -1,7 +1,9 @@
 // Процедурный рисунок питомца из его ДНК.
 // Форма, цвета, узор, глаза, рожки, хвост и «сияние» берутся из генов,
 // размер и детали — из стадии, выражение лица — из сытости и настроения.
-import { useId } from "react";
+import { useEffect, useId, useState } from "react";
+import { webglOk } from "../game/arena3d";
+import { portrait, portraitKey, portraitReady } from "../game/studio";
 import { Traits, traits } from "../game/model";
 import { Outfit } from "../game/extras";
 
@@ -112,7 +114,27 @@ function Eyes({ t, cx, y, sleepy, sad, uid }: { t: Traits; cx: number; y: number
   );
 }
 
-export default function PetSvg({ dna, stage, satiety = 80, mood = 80, eggProgress = 0, form = 0, outfit, size = 220 }: PetLook & { size?: number }) {
+const GL = typeof document !== "undefined" && webglOk();
+type Props = PetLook & { size?: number };
+
+/** Питомец в списках и карточках: снимок 3D-модели. Яйцо и браузеры без WebGL — рисунок. */
+export default function PetSvg(p: Props) {
+  return p.stage > 0 && GL ? <PetPhoto {...p} /> : <PetDrawing {...p} />;
+}
+function PetPhoto({ dna, stage, satiety = 80, mood = 80, form = 0, outfit, size = 220 }: Props) {
+  const look = { dna: Array.from(dna), stage, form, outfit };
+  const key = portraitKey(look);
+  const [url, setUrl] = useState(() => portraitReady(key));
+  useEffect(() => {
+    setUrl(portraitReady(key));
+    return portrait(look, setUrl);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+  const cls = `pet-photo ${mood < 25 || satiety < 15 ? "is-sad" : ""} ${size >= 130 ? "is-big" : ""}`;
+  return url ? <img src={url} width={size} height={size} className={cls} alt="Питомец" draggable={false} /> : <span className={`${cls} is-wait`} style={{ width: size, height: size }} aria-hidden />;
+}
+
+function PetDrawing({ dna, stage, satiety = 80, mood = 80, eggProgress = 0, form = 0, outfit, size = 220 }: Props) {
   const uid = useId().replace(/:/g, "");
   const t = traits(dna);
   const body = BODIES[t.body];

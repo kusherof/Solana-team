@@ -26,9 +26,9 @@
 | **Любые экраны** | Вёрстка проверена на 11 размерах: от iPhone SE (320 px) до 2560 px, телефон боком, планшеты; на телефоне кошелёк открывается во встроенном браузере Phantom |
 | **Деплой** | GitHub Actions сам собирает и деплоит программу в devnet и публикует сайт на GitHub Pages |
 
-| 3D-арена | PvP: план боя |
+| 3D-арена | Открытый мир и чат |
 |---|---|
-| ![Арена](glimmo/docs/screenshots/arena.jpg) | ![PvP](glimmo/docs/screenshots/pvp.jpg) |
+| ![Арена](glimmo/docs/screenshots/arena.jpg) | ![Открытый мир](glimmo/docs/screenshots/world.jpg) |
 
 ## Как проверить
 

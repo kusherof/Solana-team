@@ -1,6 +1,8 @@
 // Пошаговый вход в devnet-версию: кошелёк, тестовая сеть, подключение, тестовые SOL.
 // И короткое объяснение, зачем в игре SOL, FOOD и кристаллы.
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import type { GameState, Params, Pet } from "../game/model";
+import { fmtDuration, now } from "../game/model";
 import { WalletMultiButton } from "@solana/wallet-adapter-react-ui";
 
 export const IS_MOBILE = typeof navigator !== "undefined" && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
@@ -75,8 +77,24 @@ type Props = {
 
 export function DevnetGuide({ demoOnly, fullUrl, wallet, sol, eggPrice = 50_000_000, busy, onAirdrop, onDemo }: Props) {
   const phantom = !demoOnly && hasPhantom();
+  // узнать режим из страницы нельзя, поэтому игрок отмечает шаг сам
+  const [testnet, setTestnet] = useState(() => {
+    try {
+      return localStorage.getItem("glimmo-testnet") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const markTestnet = (v: boolean) => {
+    setTestnet(v);
+    try {
+      localStorage.setItem("glimmo-testnet", v ? "1" : "0");
+    } catch {
+      /* пусто */
+    }
+  };
   const siteUrl = demoOnly ? fullUrl : location.href.split("#")[0];
-  const enoughSol = sol !== undefined && sol >= eggPrice / 1e9 + 0.01;
+  const enoughSol = sol !== undefined && sol >= solNeed(eggPrice);
   const steps: { done: boolean; title: string; body: React.ReactNode }[] = [];
 
   if (demoOnly) {
@@ -135,13 +153,29 @@ export function DevnetGuide({ demoOnly, fullUrl, wallet, sol, eggPrice = 50_000_
   });
 
   steps.push({
-    done: false,
-    title: "Включите тестовую сеть",
+    done: testnet,
+    title: testnet ? "Тестовая сеть включена" : "Включите тестовую сеть",
     body: (
-      <p>
-        В Phantom: <b>⚙ Настройки → Developer Settings → Testnet Mode</b>, сеть <b>Solana Devnet</b>. Игра и так работает в devnet, а этот режим нужен, чтобы
-        Phantom показывал тестовый баланс и не предупреждал о незнакомой сети.
-      </p>
+      <>
+        <ol className="guide-path">
+          <li>Откройте Phantom и нажмите на свой аватар слева вверху.</li>
+          <li>
+            <b>Settings</b> (Настройки) → <b>Developer Settings</b> (Настройки разработчика).
+          </li>
+          <li>
+            Включите <b>Testnet Mode</b> и выберите у Solana сеть <b>Devnet</b>.
+          </li>
+        </ol>
+        <p className="muted small">
+          Когда режим включён, вверху Phantom появляется полоска о тестовой сети. Без него Phantom показывает баланс настоящей сети (обычно 0) и пугает
+          предупреждениями, хотя сама игра всегда работает только в devnet. Настоящие SOL игра не тратит.
+        </p>
+        <div className="row-center">
+          <button className="btn btn-play small" onClick={() => markTestnet(true)}>
+            ✓ Включил
+          </button>
+        </div>
+      </>
     ),
   });
 
@@ -180,16 +214,14 @@ export function DevnetGuide({ demoOnly, fullUrl, wallet, sol, eggPrice = 50_000_
             <div className="row-center">
               {onAirdrop && (
                 <button className="btn btn-play small" disabled={busy} onClick={onAirdrop}>
-                  Получить 1 SOL в один клик
+                  {busy ? "Прошу SOL у крана…" : "Получить SOL в один клик"}
                 </button>
               )}
-              <a className="btn btn-ghost small" href={FAUCET} target="_blank" rel="noreferrer">
-                faucet.solana.com ↗
-              </a>
+              <FaucetButton wallet={wallet} />
             </div>
             <p className="muted small">
-              Если кнопка не сработала (кран часто занят), откройте faucet.solana.com, вставьте адрес, выберите Devnet и 1 SOL. Через полминуты баланс обновится
-              сам.
+              Кран в игре часто занят. Тогда нажмите вторую кнопку: адрес скопируется, а на сайте крана останется вставить его, выбрать Devnet и 0,5 или 1 SOL.
+              Обычно можно взять дважды за 8 часов. Вернитесь сюда: баланс обновится сам.
             </p>
           </>
         ) : (
@@ -239,6 +271,168 @@ export function DevnetGuide({ demoOnly, fullUrl, wallet, sol, eggPrice = 50_000_
   );
 }
 
+/** Сколько SOL нужно на первое яйцо вместе с местом в блокчейне и комиссиями. */
+export const solNeed = (eggPrice: number) => eggPrice / 1e9 + 0.015;
+
+/** Копирует адрес и сразу открывает кран, чтобы осталось только вставить. */
+export function FaucetButton({ wallet, className = "btn btn-ghost small" }: { wallet: string; className?: string }) {
+  const [done, setDone] = useState(false);
+  return (
+    <a className={className} href={FAUCET} target="_blank" rel="noreferrer" onClick={() => void copyText(wallet).then(setDone)}>
+      {done ? "✓ Адрес скопирован, вставьте на сайте" : "Скопировать адрес и открыть кран ↗"}
+    </a>
+  );
+}
+
+type JourneyProps = {
+  state: GameState;
+  pets: Pet[];
+  params: Params;
+  wallet: string;
+  busy: boolean;
+  onAirdrop: () => void;
+  onAdopt: () => void;
+  onHatch: (p: Pet) => void;
+  onClaim: () => void;
+  onFeed: (p: Pet) => void;
+  onGo: (v: "arena" | "friends" | "world") => void;
+};
+/** Первые шаги в devnet: что сделать дальше и куда потратить токены. Каждый шаг — одна кнопка. */
+export function Journey({ state, pets, params, wallet, busy, onAirdrop, onAdopt, onHatch, onClaim, onFeed, onGo }: JourneyProps) {
+  const key = `glimmo-journey-${wallet}`;
+  const [closed, setClosed] = useState(false);
+  useEffect(() => {
+    try {
+      setClosed(localStorage.getItem(key) === "1");
+    } catch {
+      /* пусто */
+    }
+  }, [key]);
+  if (closed) return null;
+  const egg = pets.find((p) => !p.hatched);
+  const pet = pets.find((p) => p.hatched);
+  const wait = egg ? egg.hatchAt - now() : 0;
+  const claimed = !!state.lastFoodClaim;
+  const fed = pets.some((p) => p.timesFed > 0);
+  const steps: { icon: string; title: string; done: boolean; text: string; cta?: React.ReactNode }[] = [
+    {
+      icon: "◎",
+      title: "Тестовые SOL",
+      done: pets.length > 0 || state.sol >= solNeed(params.eggPrice),
+      text: `На кошельке ◎ ${state.sol.toFixed(3)}. На первое яйцо нужно ${solNeed(params.eggPrice).toFixed(3)}.`,
+      cta: (
+        <>
+          <button className="btn btn-play small" disabled={busy} onClick={onAirdrop}>
+            Получить SOL
+          </button>
+          <FaucetButton wallet={wallet} />
+        </>
+      ),
+    },
+    {
+      icon: "🥚",
+      title: "Купить яйцо",
+      done: pets.length > 0,
+      text: `Тратим ${params.eggPrice / 1e9} SOL: в кошелёк придёт NFT. Phantom попросит подтвердить транзакцию.`,
+      cta: (
+        <button className="btn btn-play small" disabled={busy} onClick={onAdopt}>
+          Купить яйцо
+        </button>
+      ),
+    },
+    {
+      icon: "🍖",
+      title: "Забрать FOOD",
+      done: claimed,
+      text: `Кормушка бесплатно даёт ${params.foodPerClaim} FOOD раз в ${fmtDuration(params.foodCooldown)}. Это токен игры, он тоже лежит в вашем кошельке.`,
+      cta: (
+        <button className="btn btn-food small" disabled={busy} onClick={onClaim}>
+          Забрать {params.foodPerClaim} 🍖
+        </button>
+      ),
+    },
+    {
+      icon: "🐣",
+      title: "Вылупить питомца",
+      done: !!pet,
+      text: wait > 0 ? `Яйцо греется, осталось ${fmtDuration(wait)}. Пока можно прогуляться по острову.` : "Гены и вид определятся прямо сейчас.",
+      cta:
+        wait > 0 || !egg ? (
+          <button className="btn btn-ghost small" onClick={() => onGo("world")}>
+            🌍 На остров
+          </button>
+        ) : (
+          <button className="btn btn-play small" disabled={busy} onClick={() => onHatch(egg)}>
+            Вылупить!
+          </button>
+        ),
+    },
+    {
+      icon: "😋",
+      title: "Потратить первый FOOD",
+      done: fed,
+      text: "1 FOOD сгорает и превращается в сытость и опыт питомца.",
+      cta: (
+        <button className="btn btn-feed small" disabled={busy || !pet || state.food < 1 || (pet?.satiety ?? 100) >= 100} onClick={() => pet && onFeed(pet)}>
+          {pet && pet.satiety >= 100 ? "Питомец сыт, загляните позже" : "Покормить · 1 🍖"}
+        </button>
+      ),
+    },
+  ];
+  const cur = steps.findIndex((s) => !s.done);
+  const finish = () => {
+    setClosed(true);
+    try {
+      localStorage.setItem(key, "1");
+    } catch {
+      /* пусто */
+    }
+  };
+  return (
+    <section className="panel journey" aria-label="Первые шаги в devnet">
+      <ol className="journey-line">
+        {steps.map((s, i) => (
+          <li key={s.title} className={s.done ? "done" : i === cur ? "now" : ""}>
+            <span>{s.done ? "✓" : s.icon}</span>
+            <small>{s.title}</small>
+          </li>
+        ))}
+      </ol>
+      {cur >= 0 ? (
+        <div className="journey-now">
+          <div>
+            <b>
+              Шаг {cur + 1} из {steps.length}. {steps[cur].title}
+            </b>
+            <p className="muted">{steps[cur].text}</p>
+          </div>
+          <div className="row-center">{steps[cur].cta}</div>
+        </div>
+      ) : (
+        <div className="journey-now">
+          <div>
+            <b>Готово, вы в игре! Куда ещё тратить токены</b>
+            <p className="muted">
+              🍖 FOOD: кормить, скрещивать взрослых (от {params.breedFoodCost}) и ставить в PvP. ◎ SOL: новые яйца и заявки в друзья.
+            </p>
+          </div>
+          <div className="row-center">
+            <button className="btn btn-ghost small" onClick={() => onGo("arena")}>
+              ⚔️ PvP на FOOD
+            </button>
+            <button className="btn btn-ghost small" onClick={() => onGo("friends")}>
+              👥 Друзья
+            </button>
+            <button className="btn btn-play small" onClick={finish}>
+              Понятно
+            </button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
 /** Зачем нужны SOL, FOOD и кристаллы. */
 export function TokensCard({ compact }: { compact?: boolean }) {
   return (
@@ -261,7 +455,7 @@ export function TokensCard({ compact }: { compact?: boolean }) {
           <b>FOOD</b>
           <small>свой токен игры (SPL Token-2022)</small>
           <ul>
-            <li>берётся бесплатно в кормушке раз в несколько часов</li>
+            <li>берётся бесплатно в кормушке раз в несколько минут</li>
             <li>кормление: 1 FOOD = сытость и опыт</li>
             <li>скрещивание двух взрослых стоит FOOD</li>
             <li>ставка в PvP-дуэли: победитель забирает обе</li>
