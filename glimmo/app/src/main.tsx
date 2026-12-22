@@ -4,6 +4,7 @@ import ReactDOM from "react-dom/client";
 import { ConnectionProvider, WalletProvider } from "@solana/wallet-adapter-react";
 import { WalletModalProvider } from "@solana/wallet-adapter-react-ui";
 import App from "./App";
+import Guard, { watchUpdates } from "./components/Guard";
 import Gallery from "./components/Gallery";
 import { RPC_URL } from "./game/chain";
 import "@solana/wallet-adapter-react-ui/styles.css";
@@ -38,8 +39,11 @@ function Root() {
   );
 }
 
+watchUpdates();
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <Root />
+    <Guard>
+      <Root />
+    </Guard>
   </React.StrictMode>
 );

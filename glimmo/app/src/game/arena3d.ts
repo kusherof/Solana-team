@@ -4,7 +4,8 @@ import * as THREE from "three";
 import { autoQuality, buildPet3D, Pet3D } from "./pet3d";
 import { Islet, makeIslet } from "./diorama";
 import { daylight, makeShared, makeSky } from "./nature";
-import { envFor, studioLights } from "./studio";
+import { Governor } from "./perf";
+import { envFor, resizeShadow, studioLights, warmUp } from "./studio";
 import { Outfit } from "./extras";
 import { ELEMENTS, Element, Hit, Move, RoundResult } from "./battle";
 import type { TeamRound } from "./team";
@@ -37,11 +38,19 @@ export class Arena3D {
   private islets: Islet[] = [];
   private shared = makeShared();
   private last = 0;
+  private dead = false;
+  private gov = new Governor((l) => this.ease(l));
+  private key!: THREE.DirectionalLight;
+  /** Один свет на все стихийные шары. Он есть в сцене всегда: новый источник заставил бы пересобрать все материалы прямо в бою. */
+  private spell = new THREE.PointLight(0xffffff, 0, 5);
+  private ballGeo = new THREE.IcosahedronGeometry(0.28, 1);
+  private trailGeo = new THREE.SphereGeometry(0.12, 8, 6);
+  private bitGeo = new THREE.OctahedronGeometry(0.07);
 
   /** a и b — один питомец или команда из двух. Бойцы нумеруются: сначала сторона A, потом B. */
   constructor(private host: HTMLElement, a: ArenaPet | ArenaPet[], b: ArenaPet | ArenaPet[], private onFloat: FloatFn) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(this.ratio());
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.NeutralToneMapping;
@@ -107,10 +116,36 @@ export class Arena3D {
     this.track(this.sparks);
     s.add(this.sparks);
 
+    if (import.meta.env.DEV) (window as any).__arena = this;
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(host);
     this.resize();
-    this.loop();
+    s.add(this.spell);
+    // образцы боевых эффектов: материалы готовятся до боя, а не в момент удара
+    for (const m of [this.ballMat(0xffffff), this.trailMat(0xffffff), this.bitMat(0xffffff)]) {
+      const o = new THREE.Mesh(this.bitGeo, m);
+      o.visible = false;
+      this.track(o);
+      s.add(o);
+    }
+    this.ease(this.gov.level);
+    this.aim(0);
+    void warmUp(this.renderer, s, this.camera).then(() => {
+      if (!this.dead) this.loop();
+    });
+  }
+  private ballMat = (color: number) => new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 2.5 });
+  private trailMat = (color: number) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.7 });
+  private bitMat = (color: number) => new THREE.MeshBasicMaterial({ color, transparent: true });
+  private ratio() {
+    return Math.min(devicePixelRatio || 1, 2) * [1, 0.8, 0.68, 0.56, 0.48][this.gov.level];
+  }
+  /** Устройство не успевает: упрощаем тени, мех и чёткость, чтобы бой шёл плавно. */
+  private ease(l: number) {
+    this.renderer.setPixelRatio(this.ratio());
+    this.resize();
+    this.units.forEach((u) => u.pet.fluff(l < 1 ? 1 : l < 3 ? 0.5 : 0.25));
+    if (l > 1) resizeShadow(this.key, 1024);
   }
 
   private track<T extends THREE.Mesh | THREE.Points>(m: T) {
@@ -122,7 +157,7 @@ export class Arena3D {
     const s = this.scene;
     s.environment = envFor(this.renderer);
     s.environmentIntensity = 0.45;
-    const key = studioLights(s, 2048, 0.3);
+    const key = (this.key = studioLights(s, 2048, 0.3));
     key.intensity = 3.1;
     key.position.set(4.6, 6.6, 4);
     key.shadow.radius = 4;
@@ -212,16 +247,12 @@ export class Arena3D {
       if (k >= 1) tw.done?.();
       return k < 1;
     });
-    // камера: медленный облёт, на узком экране отходит дальше
-    const aspect = this.camera.aspect;
-    const dist = (this.team ? 9 : 8.2) * Math.max(1, (this.team ? 1.35 : 1.2) / aspect);
-    const ang = Math.sin(t * 0.18) * 0.32;
-    const sh = this.shake > 0 ? (Math.random() - 0.5) * this.shake : 0;
-    this.shake = Math.max(0, this.shake - 0.02);
-    this.camera.position.set(Math.sin(ang) * dist + sh, 3.1 + dist * 0.14 + sh * 0.5, Math.cos(ang) * dist);
-    this.camera.lookAt(0, this.team ? 0.7 : 0.95, 0);
+    this.aim(t);
     // питомцы живут своими движениями, победители прыгают
-    const dt = Math.min(0.05, (now - (this.last || now)) / 1000);
+    const raw = (now - (this.last || now)) / 1000;
+    if (raw > 3) this.gov.rest();
+    else if (raw) this.gov.frame(raw);
+    const dt = Math.min(0.05, raw);
     this.last = now;
     this.units.forEach((u, i) => {
       if (u.ko) return;
@@ -249,6 +280,17 @@ export class Arena3D {
     sp.needsUpdate = true;
     this.renderer.render(this.scene, this.camera);
   };
+
+  /** Камера: медленный облёт, на узком экране отходит дальше. */
+  private aim(t: number) {
+    const aspect = this.camera.aspect;
+    const dist = (this.team ? 9 : 8.2) * Math.max(1, (this.team ? 1.35 : 1.2) / aspect);
+    const ang = Math.sin(t * 0.18) * 0.32;
+    const sh = this.shake > 0 ? (Math.random() - 0.5) * this.shake : 0;
+    this.shake = Math.max(0, this.shake - 0.02);
+    this.camera.position.set(Math.sin(ang) * dist + sh, 3.1 + dist * 0.14 + sh * 0.5, Math.cos(ang) * dist);
+    this.camera.lookAt(0, this.team ? 0.7 : 0.95, 0);
+  }
 
   private tween(dur: number, fn: (k: number) => void) {
     return new Promise<void>((done) => this.tweens.push({ t0: performance.now(), dur, fn, done }));
@@ -320,9 +362,10 @@ export class Arena3D {
 
   private projectile(u: number, target: number, broken: boolean) {
     const color = ELEMENTS[this.units[u].element].color;
-    const ball = new THREE.Mesh(new THREE.IcosahedronGeometry(0.28, 1), new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 2.5 }));
-    const light = new THREE.PointLight(color, 25, 5);
-    ball.add(light);
+    const ball = new THREE.Mesh(this.ballGeo, this.ballMat(color));
+    const light = this.spell;
+    light.color.setHex(color);
+    light.intensity = 25;
     const from = this.units[u].home;
     const to = this.units[target].home;
     ball.position.set(from.x, 1, from.z);
@@ -333,9 +376,10 @@ export class Arena3D {
       const kk = broken ? k * 0.5 : k;
       ball.position.set(from.x + (to.x - from.x) * kk, 1 + Math.sin(kk * Math.PI) * 0.9, from.z + (to.z - from.z) * kk);
       ball.rotation.set(k * 8, k * 6, 0);
+      light.position.copy(ball.position);
       if (k - last > 0.08) {
         last = k;
-        const t = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 6), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.7 }));
+        const t = new THREE.Mesh(this.trailGeo, this.trailMat(color));
         t.position.copy(ball.position);
         this.scene.add(t);
         trail.push(t);
@@ -346,11 +390,11 @@ export class Arena3D {
         t.scale.multiplyScalar(0.94);
       });
       if (k >= 1) {
+        light.intensity = 0;
         // разлёт осколков
         this.burst(ball.position.clone(), color, broken ? 10 : 18);
         for (const t of [ball, ...trail]) {
           this.scene.remove(t);
-          t.geometry.dispose();
           (t.material as THREE.Material).dispose();
         }
       }
@@ -359,8 +403,8 @@ export class Arena3D {
 
   private burst(at: THREE.Vector3, color: number, n: number) {
     const parts: { m: THREE.Mesh; v: THREE.Vector3 }[] = [];
-    const geo = new THREE.OctahedronGeometry(0.07);
-    const mat = new THREE.MeshBasicMaterial({ color, transparent: true });
+    const geo = this.bitGeo;
+    const mat = this.bitMat(color);
     for (let j = 0; j < n; j++) {
       const m = new THREE.Mesh(geo, mat);
       m.position.copy(at);
@@ -375,7 +419,6 @@ export class Arena3D {
       mat.opacity = 1 - k;
       if (k >= 1) {
         parts.forEach((p) => this.scene.remove(p.m));
-        geo.dispose();
         mat.dispose();
       }
     });
@@ -465,6 +508,8 @@ export class Arena3D {
   }
 
   dispose() {
+    this.dead = true;
+    for (const g of [this.ballGeo, this.trailGeo, this.bitGeo]) g.dispose();
     cancelAnimationFrame(this.raf);
     this.ro.disconnect();
     this.units.forEach((u) => u.pet.dispose());

@@ -3,7 +3,8 @@
 import * as THREE from "three";
 import { autoQuality, buildPet3D, Pet3D } from "./pet3d";
 import { Islet, makeIslet } from "./diorama";
-import { breath, envFor, studioLights, warmUp } from "./studio";
+import { breath, envFor, resizeShadow, studioLights, warmUp } from "./studio";
+import { Governor } from "./perf";
 import { Outfit } from "./extras";
 
 export type StagePet = { dna: number[]; stage: number; form: number; outfit?: Outfit };
@@ -51,13 +52,13 @@ export class PetStage3D {
   private last = 0;
   private focusY = 0.85;
   private petScale = 1;
-  private ratio = Math.min(devicePixelRatio || 1, 2);
-  private fps = { n: 0, t: 0 };
+  private gov = new Governor((l) => this.ease(l));
+  private key!: THREE.DirectionalLight;
 
   constructor(private host: HTMLElement, pet: StagePet, private opts: StageOpts = {}) {
     this.next = pet;
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    this.renderer.setPixelRatio(this.ratio);
+    this.renderer.setPixelRatio(this.ratio());
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.NeutralToneMapping;
@@ -70,7 +71,7 @@ export class PetStage3D {
     const s = this.scene;
     s.environmentIntensity = 0.5;
     // солнце сбоку: на траве видна тень питомца
-    const key = studioLights(s, 2048, 0.6);
+    const key = (this.key = studioLights(s, this.gov.level > 1 ? 1024 : 2048, 0.6));
     key.intensity = 3.2;
     key.position.set(3.4, 4.4, 2.2);
     key.shadow.radius = 5;
@@ -129,6 +130,7 @@ export class PetStage3D {
       this.pet.dispose();
     }
     this.pet = buildPet3D(p.dna, p.stage, p.form, p.outfit ?? {}, autoQuality());
+    this.pet.fluff(this.gov.level < 2 ? 1 : this.gov.level < 4 ? 0.5 : 0.25);
     this.petScale = this.pet.root.scale.y;
     this.turn.add(this.pet.root);
     // камера смотрит в центр питомца: малыши ниже, взрослые выше
@@ -218,17 +220,15 @@ export class PetStage3D {
     this.camera.updateProjectionMatrix();
   }
 
-  /** Слабое устройство: снижаем чёткость, чтобы движения остались плавными. */
-  private adapt(now: number) {
-    this.fps.n++;
-    if (now - this.fps.t < 1500) return;
-    const f = (this.fps.n * 1000) / (now - this.fps.t);
-    if (this.fps.t && f < 32 && this.ratio > 0.6) {
-      this.ratio = Math.max(0.6, this.ratio * 0.78);
-      this.renderer.setPixelRatio(this.ratio);
-      this.resize();
-    }
-    this.fps = { n: 0, t: now };
+  private ratio() {
+    return Math.min(devicePixelRatio || 1, 2) * [1, 0.85, 0.72, 0.6, 0.5][this.gov.level];
+  }
+  /** Слабое устройство: снижаем чёткость и густоту меха, чтобы движения остались плавными. */
+  private ease(l: number) {
+    this.renderer.setPixelRatio(this.ratio());
+    this.resize();
+    this.pet?.fluff(l < 2 ? 1 : l < 4 ? 0.5 : 0.25);
+    if (l > 1 && this.key.shadow.mapSize.x > 1024) resizeShadow(this.key, 1024);
   }
 
   /** Питомец следит глазами за мышкой рядом со сценой. */
@@ -252,11 +252,12 @@ export class PetStage3D {
   private loop = () => {
     this.raf = requestAnimationFrame(this.loop);
     if (!this.visible || document.hidden || !this.pet) {
-      this.fps = { n: 0, t: 0 };
+      this.gov.rest();
+      this.last = 0;
       return;
     }
     const now = performance.now();
-    this.adapt(now);
+    if (this.last) this.gov.frame((now - this.last) / 1000);
     const t = (now - this.t0) / 1000;
     const idle = now - this.lastTouch > 2500;
     if (idle && !this.pointers.size) {
@@ -326,7 +327,7 @@ export class PetStage3D {
   private snap() {
     this.snapAt = -1;
     const cb = this.opts.onSnap;
-    if (!cb) return;
+    if (!cb || this.renderer.getContext().isContextLost()) return;
     const aspect = this.camera.aspect;
     this.renderer.domElement.toBlob(
       (b) => {

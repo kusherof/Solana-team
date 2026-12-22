@@ -9,7 +9,8 @@ import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { Emote, Pet3D, buildPet3D } from "./pet3d";
 import { Outfit } from "./extras";
-import { envFor } from "./studio";
+import { Governor } from "./perf";
+import { envFor, resizeShadow, warmUp } from "./studio";
 import { IslandLife, LifeEvents, Weather } from "./life";
 import {
   Daylight, GLNOISE, SIZE, SKY, Shared, Spot, TREES, Terrain, ZONES, ZoneId, branch, crystalGeo, daylight, flowerGeo, glowInstanced, leafMaterial, makeGrass, makeMotes, makeShared,
@@ -52,7 +53,9 @@ type Unit = {
   step: number;
 };
 export type Quality = "auto" | "high" | "low";
-export type Controls = { quality: Quality; sens: number; invert: boolean };
+/** hover — камера сама идёт за курсором; drag — только с зажатой кнопкой */
+export type MouseLook = "hover" | "drag";
+export type Controls = { quality: Quality; sens: number; invert: boolean; mouse: MouseLook };
 
 /** Лучи солнца сквозь листву, лёгкая виньетка и цвет кадра. */
 const GRADE = {
@@ -141,7 +144,7 @@ export class World3D {
   private dip = 0;
   private idle = 0;
   private pads = { a: false, x: false };
-  private ctl: Controls = { quality: "auto", sens: 1, invert: false };
+  private ctl: Controls = { quality: "auto", sens: 1, invert: false, mouse: "hover" };
   private puffs!: THREE.InstancedMesh;
   private puffList: { x: number; y: number; z: number; vx: number; vy: number; vz: number; t: number; life: number; s: number }[] = [];
   private puffI = 0;
@@ -166,7 +169,11 @@ export class World3D {
   private spots: { kind: NearKind; id: string; label: string; x: number; z: number; r: number; y?: number }[] = [];
   private chestLid: THREE.Object3D | null = null;
   private chestOpen = false;
-  private fps = { n: 0, t: 0, bad: 0, scale: 1 };
+  private gov = new Governor((l) => this.ease(l));
+  private level = this.gov.level;
+  private frameN = 0;
+  private dead = false;
+  private frustum = new THREE.Frustum();
   private mobile: boolean;
   private paused = false;
   life!: IslandLife;
@@ -253,6 +260,7 @@ export class World3D {
     el.addEventListener("pointermove", this.onMove);
     el.addEventListener("pointerup", this.onUp);
     el.addEventListener("pointercancel", this.onUp);
+    el.addEventListener("pointerleave", this.onLeave);
     el.addEventListener("wheel", this.onWheel, { passive: false });
     el.addEventListener("contextmenu", this.noMenu);
     window.addEventListener("keydown", this.onKey);
@@ -260,12 +268,47 @@ export class World3D {
     window.addEventListener("blur", this.clearKeys);
     this.step(0.016);
     this.camPos.copy(this.camera.position);
+    // такие же искры потом появятся в игре: материал должен быть готов заранее
+    const spare = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({ size: 0.3, map: dotMap(), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+    spare.visible = false;
+    s.add(spare);
+    void this.open();
+  }
+  /** Все материалы готовятся под экраном загрузки, а не рывками во время прогулки. */
+  private async open() {
+    // даём войти жителям и напарнику: их добавляют сразу после создания мира
+    await new Promise((ok) => setTimeout(ok, 0));
+    if (this.dead) return;
+    this.ease(this.level);
+    const r = this.renderer;
+    r.setRenderTarget(this.composer?.renderTarget1 ?? null);
+    const ready = warmUp(r, this.scene, this.camera);
+    r.setRenderTarget(null);
+    await ready;
+    if (this.dead) return;
     this.loop(performance.now());
-    requestAnimationFrame(() => this.ev.onReady());
+    requestAnimationFrame(() => this.dead || this.ev.onReady());
   }
 
   private ratio() {
-    return Math.min(devicePixelRatio || 1, this.mobile ? 1.5 : 2) * (this.fps?.scale ?? 1);
+    const top = this.mobile ? 1.5 : this.ctl.quality === "high" ? 2 : 1.5;
+    return Math.min(devicePixelRatio || 1, top) * [1, 1, 0.85, 0.7, 0.55][this.level];
+  }
+  /** Ступени упрощения: сначала незаметное (трава вдали, сглаживание), потом лучи и свечение, в конце чёткость. */
+  private ease(l: number) {
+    this.level = l;
+    if (this.bloom) this.bloom.enabled = l < 3;
+    if (this.grade) this.grade.enabled = l < 4;
+    const g = this.grass.mesh.geometry as THREE.InstancedBufferGeometry;
+    g.instanceCount = Math.round(g.getAttribute("off").count * [1, 0.6, 0.42, 0.28, 0.16][l]);
+    resizeShadow(this.sun, l < 2 ? (this.mobile ? 1536 : 2048) : 1024);
+    this.renderer.shadowMap.autoUpdate = l < 1;
+    this.renderer.shadowMap.needsUpdate = true;
+    for (const t of this.composer ? [this.composer.renderTarget1, this.composer.renderTarget2] : []) {
+      const n = l < 1 ? 4 : 2;
+      if (t.samples !== n) (t.samples = n), t.dispose();
+    }
+    this.resize();
   }
   private get R() {
     return this.mobile ? 18 : 25;
@@ -275,13 +318,8 @@ export class World3D {
     const q = c.quality !== this.ctl.quality;
     this.ctl = c;
     if (!q) return;
-    const low = c.quality === "low";
-    this.fps.scale = low ? 0.7 : 1;
-    if (this.bloom) this.bloom.enabled = !low;
-    if (this.grade) this.grade.enabled = !low;
-    const g = this.grass.mesh.geometry as THREE.InstancedBufferGeometry;
-    g.instanceCount = low ? 9000 : g.getAttribute("off").count;
-    this.resize();
+    this.gov.rest();
+    this.ease(c.quality === "low" ? 3 : c.quality === "high" ? 0 : this.gov.level);
   }
   private groundAo() {
     const seen = new Set<object>();
@@ -1147,6 +1185,7 @@ export class World3D {
   }
   setPaused(v: boolean) {
     this.paused = v;
+    this.hover = null;
     if (v) this.clearKeys();
   }
   private typing = () => {
@@ -1184,9 +1223,51 @@ export class World3D {
     if (this.pinch.size === 1) this.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: 0, t: performance.now() };
     this.pinchD = 0;
   };
+  /** Курсор над миром: где он был и сколько поворота камера ещё не доехала. */
+  private hover: { x: number; y: number } | null = null;
+  private turnX = 0;
+  private turnY = 0;
+  private onLeave = () => {
+    this.hover = null;
+  };
+  /** Камера идёт за курсором без нажатия. У края экрана поворот продолжается сам (см. lookStep). */
+  private onHover(e: PointerEvent) {
+    const was = this.hover;
+    this.hover = { x: e.clientX, y: e.clientY };
+    if (!was || this.paused || this.ctl.mouse !== "hover") return;
+    const k = this.ctl.sens;
+    this.turnX -= (e.clientX - was.x) * 0.0034 * k;
+    this.turnY += (e.clientY - was.y) * 0.0022 * k * (this.ctl.invert ? -1 : 1);
+    this.lastDrag = this.T;
+    this.yawV = 0;
+  }
+  private lookStep(dt: number) {
+    if (this.paused || this.ctl.mouse !== "hover") {
+      this.turnX = this.turnY = 0;
+      return;
+    }
+    if (this.hover && !this.drag) {
+      const b = this.renderer.domElement.getBoundingClientRect();
+      const x = (this.hover.x - b.left) / b.width;
+      const edge = Math.max(0, (x - 0.88) / 0.12) - Math.max(0, (0.12 - x) / 0.12);
+      if (edge) {
+        this.yaw -= Math.sign(edge) * edge * edge * 2 * this.ctl.sens * dt;
+        this.lastDrag = this.T;
+      }
+    }
+    const k = 1 - Math.exp(-dt * 16);
+    this.yaw += this.turnX * k;
+    this.pitch = Math.max(-0.12, Math.min(1.25, this.pitch + this.turnY * k));
+    this.turnX -= this.turnX * k;
+    this.turnY -= this.turnY * k;
+  }
   private onMove = (e: PointerEvent) => {
     const p = this.pinch.get(e.pointerId);
-    if (!p) return;
+    if (!p) {
+      if (e.pointerType === "mouse") this.onHover(e);
+      return;
+    }
+    if (e.pointerType === "mouse") this.hover = { x: e.clientX, y: e.clientY };
     p.x = e.clientX;
     p.y = e.clientY;
     if (this.pinch.size === 2) {
@@ -1289,22 +1370,12 @@ export class World3D {
     this.last = now;
     this.step(Math.min(0.05, raw));
     this.render();
-    // если устройство не тянет, снижаем чёткость, а не плавность
-    this.fps.n++;
-    this.fps.t += raw;
-    if (this.fps.t > 1.5) {
-      const f = this.fps.n / this.fps.t;
-      if (this.ctl.quality === "auto" && f < 34 && this.fps.scale > 0.5) {
-        this.fps.scale = Math.max(0.5, this.fps.scale * 0.82);
-        if (this.fps.scale < 0.85 && this.grade) this.grade.enabled = false;
-        if (this.fps.scale < 0.7 && this.bloom) this.bloom.enabled = false;
-        if (this.fps.scale < 0.6) (this.grass.mesh.geometry as THREE.InstancedBufferGeometry).instanceCount = 9000;
-        this.resize();
-      }
-      this.fps.n = this.fps.t = 0;
-    }
+    // если устройство не тянет, упрощаем картинку, а не плавность
+    if (raw > 3) this.gov.rest();
+    else if (raw && this.ctl.quality === "auto") this.gov.frame(raw);
   };
   render() {
+    if (this.level) this.renderer.shadowMap.needsUpdate = ++this.frameN % 2 === 0;
     if (this.composer) this.composer.render();
     else this.renderer.render(this.scene, this.camera);
   }
@@ -1452,6 +1523,7 @@ export class World3D {
     // при беге камера сама плавно заходит за спину
     if (len > 0.3 && !walking && T - this.lastDrag > 1.2 && !this.drag) this.yaw += Math.max(-1, Math.min(1, ix)) * -dt * 0.85;
     if (!this.paused) this.yaw += (K("KeyQ", "") - K("KeyR", "")) * dt * 2.2 * this.ctl.sens;
+    this.lookStep(dt);
     // отпустили палец на ходу: камера доезжает по инерции
     if (!this.drag) {
       if (T - this.lastDrag < 0.6) this.yaw += this.yawV * dt * 0.5;
@@ -1494,6 +1566,8 @@ export class World3D {
     this.camera.updateMatrixWorld();
 
     /* рисуем питомцев и подписи */
+    this.frustum.setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse));
+    const ball = new THREE.Sphere(new THREE.Vector3(), 2.6);
     const v = new THREE.Vector3();
     const W = this.host.clientWidth;
     const H = this.host.clientHeight;
@@ -1502,8 +1576,12 @@ export class World3D {
       u.g.position.set(q.x, q.y, q.z);
       u.g.rotation.y = q.yaw;
       const far = v.set(q.x, q.y, q.z).distanceTo(this.camera.position);
-      u.g.visible = far < 90;
+      // кого нет в кадре, того не рисуем и не считаем
+      ball.center.set(q.x, q.y + 0.9, q.z);
+      u.g.visible = u.kind === "me" || (far < 90 && this.frustum.intersectsSphere(ball));
       if (u.g.visible) {
+        const lv = this.level + (far > 26 ? 3 : far > 13 ? 2 : 0);
+        u.pet.fluff(lv < 2 ? 1 : lv < 4 ? 0.5 : 0.25);
         const dy = Math.atan2(Math.sin(q.yaw - u.lastYaw), Math.cos(q.yaw - u.lastYaw));
         if (dt > 0) u.vy += (Math.max(-14, Math.min(14, (q.y - u.lastY) / dt)) - u.vy) * Math.min(1, dt * 30);
         if (T > u.lookAt) (u.lookAt = T + 0.12), (u.look = this.watch(u));
@@ -1635,7 +1713,7 @@ export class World3D {
       const front = this.camera.getWorldDirection(new THREE.Vector3()).dot(d.dir);
       const u = this.grade.uniforms;
       u.uS.value.set(s.x * 0.5 + 0.5, s.y * 0.5 + 0.5);
-      u.uK.value = d.moon ? 0 : sstep(0.35, 0.85, front) * (1 - this.life.weather.rain);
+      u.uK.value = d.moon || this.level > 1 ? 0 : sstep(0.35, 0.85, front) * (1 - this.life.weather.rain);
       u.uC.value.copy(d.sun);
     }
     this.scene.environmentIntensity = 0.24 - d.night * 0.05;
@@ -1792,6 +1870,7 @@ export class World3D {
   }
 
   dispose() {
+    this.dead = true;
     cancelAnimationFrame(this.raf);
     this.ro.disconnect();
     window.removeEventListener("keydown", this.onKey);
