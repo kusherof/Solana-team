@@ -3,6 +3,7 @@ import * as THREE from "three";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { buildPet3D } from "./pet3d";
 import { Outfit } from "./extras";
+import { loadPic, savePic } from "./piccache";
 
 const envs = new WeakMap<THREE.WebGLRenderer, THREE.Texture>();
 export function envFor(r: THREE.WebGLRenderer): THREE.Texture {
@@ -37,12 +38,35 @@ export function studioLights(s: THREE.Scene, shadow = 1024, fill = 1) {
   return key;
 }
 
+/** Тяжёлая работа ждёт паузы, чтобы кнопки отвечали сразу. */
+export function whenIdle(f: () => void, timeout = 1200): () => void {
+  if (typeof requestIdleCallback === "function") {
+    const id = requestIdleCallback(f, { timeout });
+    return () => cancelIdleCallback(id);
+  }
+  const id = setTimeout(f, 60);
+  return () => clearTimeout(id);
+}
+/** Короткая пауза между частями работы: успевают пройти нажатия и кадр. */
+export const breath = () => new Promise<void>((ok) => setTimeout(ok, 24));
+const idle = () => new Promise<void>((ok) => whenIdle(ok, 500));
+
+/** Видеокарта готовит материалы в фоне, страница в это время живёт. */
+export async function warmUp(r: THREE.WebGLRenderer, s: THREE.Scene, c: THREE.Camera) {
+  r.debug.checkShaderErrors = import.meta.env.DEV;
+  r.compile(s, c);
+  const until = performance.now() + 4000;
+  const ready = () => ((r.info.programs ?? []) as unknown as { isReady(): boolean }[]).every((p) => p.isReady());
+  while (!ready() && performance.now() < until) await new Promise((ok) => setTimeout(ok, 16));
+}
+
 /* ---------- портреты ---------- */
 export type Portrait = { dna: number[]; stage: number; form?: number; outfit?: Outfit };
 const SIZE = 320;
 let studio: { r: THREE.WebGLRenderer; s: THREE.Scene; c: THREE.PerspectiveCamera } | null | undefined;
 const done = new Map<string, string>();
 const wait = new Map<string, { p: Portrait; cb: ((u: string) => void)[] }>();
+const queue: string[] = [];
 let running = false;
 
 export const portraitKey = (p: Portrait) => `${p.dna.join()}|${p.stage}|${p.form ?? 0}|${JSON.stringify(p.outfit ?? {})}`;
@@ -66,7 +90,7 @@ function open() {
   }
   return studio;
 }
-/** Снимок питомца для списков. Рисуется один раз в очереди, потом берётся из памяти. */
+/** Снимок питомца для списков. Рисуется один раз в паузах, потом берётся из памяти или из браузера. */
 export function portrait(p: Portrait, cb: (url: string) => void): () => void {
   const k = portraitKey(p);
   const hit = done.get(k);
@@ -74,47 +98,76 @@ export function portrait(p: Portrait, cb: (url: string) => void): () => void {
     cb(hit);
     return () => {};
   }
-  const w = wait.get(k) ?? { p, cb: [] };
-  w.cb.push(cb);
-  wait.set(k, w);
-  if (!running) {
-    running = true;
-    setTimeout(next, 0);
+  let w = wait.get(k);
+  if (!w) {
+    w = { p, cb: [] };
+    wait.set(k, w);
+    loadPic(k).then((url) => {
+      if (url) return give(k, url);
+      queue.push(k);
+      if (!running) {
+        running = true;
+        void work();
+      }
+    });
   }
+  const mine = w;
+  mine.cb.push(cb);
   return () => {
-    w.cb = w.cb.filter((f) => f !== cb);
+    mine.cb = mine.cb.filter((f) => f !== cb);
   };
 }
-function next() {
-  const first = wait.entries().next().value;
-  const st = first && open();
-  if (!first || !st) {
-    wait.clear();
-    running = false;
-    return;
-  }
-  const [k, w] = first;
+function give(k: string, url: string) {
+  done.set(k, url);
+  if (done.size > 160) done.delete(done.keys().next().value!);
+  const w = wait.get(k);
   wait.delete(k);
-  if (w.cb.length) {
+  w?.cb.forEach((f) => f(url));
+}
+async function work() {
+  for (let k = queue.shift(); k !== undefined; k = queue.shift()) {
+    const w = wait.get(k);
+    if (!w) continue;
+    await idle();
+    // пока ждали, карточку могли закрыть
+    if (!w.cb.length) {
+      wait.delete(k);
+      continue;
+    }
     try {
-      const pet = buildPet3D(w.p.dna, w.p.stage, w.p.form ?? 0, w.p.outfit ?? {}, "mid");
-      pet.root.rotation.y = 0.42;
-      st.s.add(pet.root);
-      pet.update({ t: 3, dt: 0.02, look: [0, 0], busy: true });
-      const h = Math.max(1.15, pet.height + (w.p.outfit?.hat ? 0.22 : 0.08));
-      const d = (h / 2 + 0.12) / Math.tan((13 * Math.PI) / 180) + 0.5;
-      st.c.position.set(0, h * 0.5 + 0.45, d);
-      st.c.lookAt(0, h * 0.5, 0);
-      st.r.render(st.s, st.c);
-      const url = st.r.domElement.toDataURL("image/png");
-      st.s.remove(pet.root);
-      pet.dispose();
-      done.set(k, url);
-      if (done.size > 160) done.delete(done.keys().next().value!);
-      w.cb.forEach((f) => f(url));
+      const url = await shoot(w.p);
+      if (!url) {
+        wait.delete(k);
+        continue;
+      }
+      give(k, url);
+      void savePic(k, url);
     } catch {
+      wait.delete(k);
       studio = null;
     }
   }
-  setTimeout(next, 8);
+  running = false;
+}
+async function shoot(p: Portrait): Promise<string | undefined> {
+  const st = open();
+  if (!st) return;
+  await breath();
+  const pet = buildPet3D(p.dna, p.stage, p.form ?? 0, p.outfit ?? {}, "mid");
+  try {
+    pet.root.rotation.y = 0.42;
+    st.s.add(pet.root);
+    pet.update({ t: 3, dt: 0.02, look: [0, 0], busy: true });
+    const h = Math.max(1.15, pet.height + (p.outfit?.hat ? 0.22 : 0.08));
+    const d = (h / 2 + 0.12) / Math.tan((13 * Math.PI) / 180) + 0.5;
+    st.c.position.set(0, h * 0.5 + 0.45, d);
+    st.c.lookAt(0, h * 0.5, 0);
+    await warmUp(st.r, st.s, st.c);
+    await idle();
+    st.r.render(st.s, st.c);
+    return st.r.domElement.toDataURL("image/webp", 0.92);
+  } finally {
+    st.s.remove(pet.root);
+    pet.dispose();
+  }
 }

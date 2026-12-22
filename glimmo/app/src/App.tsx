@@ -68,13 +68,24 @@ import {
   worldEvent,
 } from "./game/extras";
 import { Icon, IconName } from "./components/Icon";
+import titlePet1 from "./assets/title-1.webp";
+import titlePet2 from "./assets/title-2.webp";
+import titlePet3 from "./assets/title-3.webp";
+import titlePet4 from "./assets/title-4.webp";
 import viewHome from "./assets/view-home.webp";
+import viewHomeM from "./assets/view-home-m.webp";
 import viewColl from "./assets/view-coll.webp";
+import viewCollM from "./assets/view-coll-m.webp";
 import viewArena from "./assets/view-arena.webp";
+import viewArenaM from "./assets/view-arena-m.webp";
 import viewFriends from "./assets/view-friends.webp";
+import viewFriendsM from "./assets/view-friends-m.webp";
 import viewShop from "./assets/view-shop.webp";
+import viewShopM from "./assets/view-shop-m.webp";
 import viewBoard from "./assets/view-board.webp";
+import viewBoardM from "./assets/view-board-m.webp";
 import viewProfile from "./assets/view-profile.webp";
+import viewProfileM from "./assets/view-profile-m.webp";
 
 const World = lazy(() => import("./components/World"));
 
@@ -86,15 +97,16 @@ type Toast = { id: number; icon: string; title: string; sub: string };
 type Comet = { id: number; top: number; dir: 1 | -1 };
 type View = "title" | "world" | "home" | "collection" | "arena" | "friends" | "shop" | "board" | "profile";
 /** У каждого раздела свой уголок острова на фоне. */
-const VIEWS: Partial<Record<View, string>> = {
-  home: viewHome,
-  world: viewArena,
-  collection: viewColl,
-  arena: viewArena,
-  friends: viewFriends,
-  shop: viewShop,
-  board: viewBoard,
-  profile: viewProfile,
+/** Вторая картинка — вырезка для телефона, она втрое легче. */
+const VIEWS: Partial<Record<View, [string, string]>> = {
+  home: [viewHome, viewHomeM],
+  world: [viewArena, viewArenaM],
+  collection: [viewColl, viewCollM],
+  arena: [viewArena, viewArenaM],
+  friends: [viewFriends, viewFriendsM],
+  shop: [viewShop, viewShopM],
+  board: [viewBoard, viewBoardM],
+  profile: [viewProfile, viewProfileM],
 };
 
 const NAV: { id: IconName; label: string; short?: string }[] = [
@@ -637,7 +649,7 @@ export default function App() {
 
   return (
     <div className={`app mode-${mode} ${arenaBusy && view === "arena" ? "in-battle" : ""}`}>
-      {VIEWS[view] && <div key={view} className={`backdrop b-${view}`} style={{ backgroundImage: `url(${VIEWS[view]})` }} aria-hidden />}
+      {VIEWS[view] && <div key={view} className={`backdrop b-${view}`} style={{ "--wide": `url(${VIEWS[view][0]})`, "--tall": `url(${VIEWS[view][1]})` } as React.CSSProperties} aria-hidden />}
       <header className="topbar">
         <button className="logo" onClick={() => go("title")} title="Главный экран">
           <span className="logo-mark">◉</span>GLIMMO
@@ -1815,11 +1827,12 @@ function quietBadge(ex: Extras, pets: Pet[], t: number) {
   return chestReady(ex) || ex.quests.some((q) => q.progress >= q.goal && !q.claimed) || pets.some((p) => !p.hatched && t >= p.hatchAt);
 }
 
-const TITLE_PETS: { dna: number[]; outfit: Outfit; form: number }[] = [
-  { dna: [12, 190, 40, 1, 0, 2, 140, 1, 9, 3, ...Array(22).fill(60)], outfit: { hat: "crown" }, form: 1 },
-  { dna: [1, 20, 44, 2, 2, 1, 90, 2, 20, 6, ...Array(22).fill(90)], outfit: { face: "shades", neck: "scarf" }, form: 2 },
-  { dna: [3, 120, 220, 3, 1, 3, 5, 1, 10, 1, ...Array(22).fill(30)], outfit: { hat: "tophat", neck: "bowtie" }, form: 1 },
-  { dna: [2, 230, 150, 1, 3, 0, 200, 0, 25, 8, ...Array(22).fill(140)], outfit: { hat: "bow", face: "hearts" }, form: 2 },
+/** Питомцы заставки. pic — готовый портрет: при смене внешности питомцев его нужно снять заново. */
+const TITLE_PETS: { dna: number[]; outfit: Outfit; form: number; pic: string }[] = [
+  { dna: [12, 190, 40, 1, 0, 2, 140, 1, 9, 3, ...Array(22).fill(60)], outfit: { hat: "crown" }, form: 1, pic: titlePet1 },
+  { dna: [1, 20, 44, 2, 2, 1, 90, 2, 20, 6, ...Array(22).fill(90)], outfit: { face: "shades", neck: "scarf" }, form: 2, pic: titlePet2 },
+  { dna: [3, 120, 220, 3, 1, 3, 5, 1, 10, 1, ...Array(22).fill(30)], outfit: { hat: "tophat", neck: "bowtie" }, form: 1, pic: titlePet3 },
+  { dna: [2, 230, 150, 1, 3, 0, 200, 0, 25, 8, ...Array(22).fill(140)], outfit: { hat: "bow", face: "hearts" }, form: 2, pic: titlePet4 },
 ];
 
 function TitleScreen({
@@ -1840,13 +1853,17 @@ function TitleScreen({
   onSection: (v: View) => void;
 }) {
   const mine = myPets.filter((p) => p.hatched).slice(0, 4);
-  const cast = mine.length >= 3 ? mine.map((p) => ({ dna: p.dna, outfit: outfits[p.key] ?? {}, form: p.form })) : TITLE_PETS;
+  const cast = mine.length >= 3 ? mine.map((p) => ({ dna: p.dna, outfit: outfits[p.key] ?? {}, form: p.form, pic: undefined })) : TITLE_PETS;
   return (
     <section className="title-screen">
       <div className="title-cast" aria-hidden>
         {cast.map((c, i) => (
           <div key={i} className={`cast cast-${i}`}>
-            <PetSvg dna={c.dna} stage={3} form={c.form} outfit={c.outfit} mood={95} satiety={90} size={i === 1 ? 210 : 150} />
+            {c.pic ? (
+              <img src={c.pic} width={i === 1 ? 210 : 150} height={i === 1 ? 210 : 150} className="pet-photo is-big" alt="" draggable={false} loading={i === 3 ? "lazy" : undefined} />
+            ) : (
+              <PetSvg dna={c.dna} stage={3} form={c.form} outfit={c.outfit} mood={95} satiety={90} size={i === 1 ? 210 : 150} />
+            )}
           </div>
         ))}
         <div className="title-ring" />

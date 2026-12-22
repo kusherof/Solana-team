@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 
@@ -10,8 +12,8 @@ function csp(env: Record<string, string>) {
   const policy = [
     "default-src 'self'",
     "script-src 'self'",
-    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-    "font-src 'self' data: https://fonts.gstatic.com",
+    "style-src 'self' 'unsafe-inline'",
+    "font-src 'self' data:",
     "img-src 'self' data: blob: https:",
     `connect-src ${[...new Set(connect)].join(" ")} data: blob:`,
     "worker-src 'self' blob:",
@@ -29,13 +31,24 @@ function csp(env: Record<string, string>) {
   };
 }
 
+/** Стили кошелька тянут чужой шрифт с Google. У игры свои, поэтому строку вырезаем. */
+const noForeignFonts = {
+  name: "glimmo-no-foreign-fonts",
+  enforce: "pre" as const,
+  transform: (code: string, id: string) => (id.includes("wallet-adapter-react-ui") && id.endsWith(".css") ? code.replace(/@import url\([^)]*fonts\.googleapis[^)]*\);?/g, "") : undefined),
+};
+
+/** Отпечаток кода внешности: изменился — браузеры сами перерисуют сохранённые портреты. */
+const look = createHash("sha256");
+for (const f of ["pet3d", "sculpt", "species", "studio", "stage3d", "diorama", "nature", "model"]) look.update(readFileSync(new URL(`./src/game/${f}.ts`, import.meta.url)));
+
 export default defineConfig(({ mode }) => {
   const env = { ...loadEnv(mode, process.cwd(), "VITE_"), ...process.env } as Record<string, string>;
   return {
     base: "./",
     // демо одним файлом встраивается в чужую страницу и в сеть не ходит, ему политика не нужна
-    plugins: [react(), ...(env.VITE_DEMO_ONLY === "1" ? [] : [csp(env)])],
-    define: { "process.env": {}, global: "globalThis" },
+    plugins: [noForeignFonts, react(), ...(env.VITE_DEMO_ONLY === "1" ? [] : [csp(env)])],
+    define: { __LOOK__: JSON.stringify(look.digest("hex").slice(0, 10)), "process.env": {}, global: "globalThis" },
     resolve: { alias: { buffer: "buffer/" } },
     optimizeDeps: { include: ["buffer"] },
   };
