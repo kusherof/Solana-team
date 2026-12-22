@@ -1157,3 +1157,8 @@ img.pet-photo { animation: photoIn 0.35s ease both; }
   .gate-pet { margin-top: 60px; }
   .title-screen .title-cast { transform: translateY(26px); }
 }
+.connect-wallet .btn { display: inline-flex; align-items: center; gap: 10px; }
+.connect-wallet .sign-spin { width: 16px; height: 16px; border-width: 2px; }
+.connect-help { margin-top: 6px; padding: 14px 16px; border-radius: 14px; border: 1px solid var(--amber); background: rgba(255, 190, 80, 0.08); }
+.connect-help .guide-path { margin: 8px 0 0; }
+.guide-step .connect-error { margin: 4px 0 8px; color: #ffb3c4; font-weight: 700; }

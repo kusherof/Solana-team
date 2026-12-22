@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import type { GameState, Params, Pet } from "../game/model";
 import { fmtDuration, now } from "../game/model";
-import { WalletMultiButton } from "@solana/wallet-adapter-react-ui";
+import ConnectWallet from "./ConnectWallet";
 
 export const IS_MOBILE = typeof navigator !== "undefined" && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 const IS_IOS = typeof navigator !== "undefined" && /iPhone|iPad|iPod/i.test(navigator.userAgent);
@@ -187,10 +187,8 @@ export function DevnetGuide({ demoOnly, fullUrl, wallet, sol, eggPrice = 50_000_
         <p>Игра видит ваш адрес. Каждое действие будет транзакцией, Phantom попросит её подписать.</p>
       ) : (
         <>
-          <p>Нажмите кнопку и выберите Phantom.</p>
-          <div className="row-center">
-            <WalletMultiButton />
-          </div>
+          <p>Закройте настройки Phantom, нажмите кнопку и подтвердите подключение в окне кошелька.</p>
+          <ConnectWallet />
           {!phantom && <p className="muted small">Если в списке нет Phantom, кошелёк не установлен в этом браузере (шаг выше).</p>}
         </>
       ),
@@ -226,7 +224,7 @@ export function DevnetGuide({ demoOnly, fullUrl, wallet, sol, eggPrice = 50_000_
           </>
         ) : (
           <p className="muted small">
-            После подключения здесь появится ваш адрес и кнопка «Получить 1 SOL». Или возьмите их на{" "}
+            После подключения здесь появится ваш адрес и кнопка «Получить SOL в один клик». Или возьмите их на{" "}
             <a href={FAUCET} target="_blank" rel="noreferrer">
               faucet.solana.com
             </a>
