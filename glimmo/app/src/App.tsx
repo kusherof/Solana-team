@@ -67,6 +67,14 @@ import {
   unlock,
   worldEvent,
 } from "./game/extras";
+import { Icon, IconName } from "./components/Icon";
+import viewHome from "./assets/view-home.webp";
+import viewColl from "./assets/view-coll.webp";
+import viewArena from "./assets/view-arena.webp";
+import viewFriends from "./assets/view-friends.webp";
+import viewShop from "./assets/view-shop.webp";
+import viewBoard from "./assets/view-board.webp";
+import viewProfile from "./assets/view-profile.webp";
 
 const World = lazy(() => import("./components/World"));
 
@@ -77,15 +85,27 @@ type Float = { id: number; text: string; cls: string };
 type Toast = { id: number; icon: string; title: string; sub: string };
 type Comet = { id: number; top: number; dir: 1 | -1 };
 type View = "title" | "world" | "home" | "collection" | "arena" | "friends" | "shop" | "board" | "profile";
-const NAV: { id: View; icon: string; label: string; short?: string }[] = [
-  { id: "home", icon: "🏠", label: "Дом" },
-  { id: "world", icon: "🌍", label: "Мир" },
-  { id: "collection", icon: "🐾", label: "Коллекция", short: "Стая" },
-  { id: "arena", icon: "⚔️", label: "Арена" },
-  { id: "friends", icon: "👥", label: "Друзья" },
-  { id: "shop", icon: "🛍️", label: "Магазин", short: "Лавка" },
-  { id: "board", icon: "🏆", label: "Рейтинг", short: "Топ" },
-  { id: "profile", icon: "👤", label: "Профиль", short: "Я" },
+/** У каждого раздела свой уголок острова на фоне. */
+const VIEWS: Partial<Record<View, string>> = {
+  home: viewHome,
+  world: viewArena,
+  collection: viewColl,
+  arena: viewArena,
+  friends: viewFriends,
+  shop: viewShop,
+  board: viewBoard,
+  profile: viewProfile,
+};
+
+const NAV: { id: IconName; label: string; short?: string }[] = [
+  { id: "home", label: "Дом" },
+  { id: "world", label: "Мир" },
+  { id: "collection", label: "Коллекция", short: "Стая" },
+  { id: "arena", label: "Арена" },
+  { id: "friends", label: "Друзья" },
+  { id: "shop", label: "Магазин", short: "Лавка" },
+  { id: "board", label: "Рейтинг", short: "Топ" },
+  { id: "profile", label: "Профиль", short: "Я" },
 ];
 
 /** Сборка «только демо» (для ссылки с телефона): devnet открывается полной версией сайта. */
@@ -126,6 +146,7 @@ export default function App() {
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [free, setFree] = useState(false);
   const busyRef = useRef(false);
   const [log, setLog] = useState<LogItem[]>([]);
   const [reaction, setReaction] = useState<string>("");
@@ -321,9 +342,11 @@ export default function App() {
     setTimeout(() => setReaction(""), 900);
   };
 
-  async function act(label: string, f: () => Promise<TxResult>, after?: (r: TxResult, before: Pet | null) => void) {
+  /** noSign — бесплатное действие: Phantom не открывается, просить подпись не нужно. */
+  async function act(label: string, f: () => Promise<TxResult>, after?: (r: TxResult, before: Pet | null) => void, noSign = false) {
     if (!backend || busyRef.current) return;
     busyRef.current = true;
+    setFree(noSign);
     setBusy(label);
     const before = pet;
     try {
@@ -458,7 +481,7 @@ export default function App() {
       sfx.coin();
       float(`+${params?.foodPerClaim ?? ""} 🍖`, "f-food");
       progress("food");
-    });
+    }, true);
   const play = (p: Pet, label = "Играть") =>
     act(label, () => backend!.play(p), (r) => {
       sfx.play();
@@ -467,7 +490,7 @@ export default function App() {
       react("react-play", "hearts");
       const m = r.message?.match(/\+(\d+) опыта/);
       if (m) float(`+${m[1]} XP`, "f-xp");
-    });
+    }, true);
   const pat = () => {
     if (!pet?.hatched) return;
     sfx.pat();
@@ -614,11 +637,7 @@ export default function App() {
 
   return (
     <div className={`app mode-${mode} ${arenaBusy && view === "arena" ? "in-battle" : ""}`}>
-      <div className="bg-orbs" aria-hidden>
-        <i />
-        <i />
-        <i />
-      </div>
+      {VIEWS[view] && <div key={view} className={`backdrop b-${view}`} style={{ backgroundImage: `url(${VIEWS[view]})` }} aria-hidden />}
       <header className="topbar">
         <button className="logo" onClick={() => go("title")} title="Главный экран">
           <span className="logo-mark">◉</span>GLIMMO
@@ -668,7 +687,7 @@ export default function App() {
         <nav className="nav" aria-label="Разделы">
           {NAV.map((n) => (
             <button key={n.id} className={view === n.id ? "on" : ""} onClick={() => go(n.id)} aria-label={n.label} aria-current={view === n.id ? "page" : undefined}>
-              <span className="nav-icon">{n.icon}</span>
+              <Icon name={n.id} />
               <span className="nav-label">{n.label}</span>
               <span className="nav-short" aria-hidden>
                 {n.short ?? n.label}
@@ -1089,12 +1108,17 @@ export default function App() {
             <div className="panel feeder">
               <h2>Кормушка</h2>
               <p className="muted">
-                Раз в {fmtDuration(params.foodCooldown)} — {params.foodPerClaim} FOOD (SPL-токен, mint принадлежит программе).
+                Раз в {fmtDuration(params.foodCooldown)} бесплатно {params.foodPerClaim} FOOD.{mode === "chain" && " Подпись в Phantom не нужна."}
                 {!state.hasPlayer && " Откроется после покупки первого яйца."}
               </p>
               <button className="btn btn-food" disabled={!foodReady || !!busy} onClick={claimFood}>
                 {!state.hasPlayer ? "Сначала яйцо" : foodReady ? `Забрать ${params.foodPerClaim} 🍖` : `через ${fmtDuration(foodLeft)}`}
               </button>
+              {mode === "chain" && !!state.waiting && (
+                <p className="muted small feeder-note">
+                  ⏳ Ждут записи: {state.waiting}. Уйдут в блокчейн вместе со следующим вашим действием, отдельная подпись не нужна.
+                </p>
+              )}
             </div>
 
             <QuestsPanel ex={ex} onClaim={claimQuest} onChest={chest} />
@@ -1235,7 +1259,7 @@ export default function App() {
           }}
         />
       )}
-      {busy && mode === "chain" && (
+      {busy && mode === "chain" && !free && (
         <div className="sign-pill" role="status">
           <span className="sign-spin" />
           <div>
@@ -1866,7 +1890,7 @@ function TitleScreen({
       <div className="title-sections">
         {NAV.map((n) => (
           <button key={n.id} onClick={() => onSection(n.id)}>
-            <span>{n.icon}</span>
+            <Icon name={n.id} />
             {n.label}
           </button>
         ))}
@@ -1913,7 +1937,7 @@ function CollectionView({ pets, params, selected, outfits, onSelect, onCare, onA
   return (
     <main className="view">
       <div className="view-head">
-        <h1>🐾 Коллекция</h1>
+        <h1>Коллекция</h1>
         <p className="muted">
           {pets.length} питомцев · самое старшее поколение {Math.max(0, ...pets.map((p) => p.generation))}
         </p>
@@ -1960,7 +1984,7 @@ function CollectionView({ pets, params, selected, outfits, onSelect, onCare, onA
                   <PetSvg dna={cur.dna} stage={stageOf(cur, params)} satiety={cur.satiety} mood={cur.mood} form={cur.form} outfit={outfits[cur.key]} size={200} />
                 )}
                 <button className="btn btn-ghost small" onClick={() => onView(cur)}>
-                  🔍 Рассмотреть {cur.name}
+                  🔍 Рассмотреть поближе
                 </button>
               </div>
             )}
@@ -2005,7 +2029,7 @@ function ShopView({ pet, params, ex, sol, onAdopt, onChest, onBuy, onWear }: { p
   return (
     <main className="view">
       <div className="view-head">
-        <h1>🛍️ Магазин</h1>
+        <h1>Магазин</h1>
         <p className="muted">
           ◎ {sol.toFixed(3)} SOL · 💎 {ex.crystals} кристаллов
         </p>
@@ -2033,7 +2057,7 @@ function ShopView({ pet, params, ex, sol, onAdopt, onChest, onBuy, onWear }: { p
         </div>
       </div>
       <div className="panel">
-        <h2>Аксессуары {pet ? `· примерка на ${pet.name}` : ""}</h2>
+        <h2>Аксессуары {pet ? `· примеряет ${pet.name}` : ""}</h2>
         {pet ? <WardrobeBody pet={pet} stage={stageOf(pet, params)} ex={ex} onBuy={(id) => onBuy(id, pet)} onWear={(id) => onWear(id, pet)} /> : <p className="muted">Сначала вырастите питомца из яйца.</p>}
       </div>
     </main>
@@ -2057,7 +2081,7 @@ function BoardView({ board, mine, outfits, onPick }: { board: Pet[]; mine: Set<s
   return (
     <main className="view">
       <div className="view-head">
-        <h1>🏆 Рейтинг</h1>
+        <h1>Рейтинг</h1>
         <p className="muted">Сезон {s.n} · до конца {fmtDuration(s.left)}</p>
       </div>
       <div className="podium">
@@ -2106,7 +2130,7 @@ function ProfileView({ ex, pets, params, mode, sound, wallet, sol, food, onSound
   return (
     <main className="view">
       <div className="view-head">
-        <h1>👤 Профиль</h1>
+        <h1>Профиль</h1>
         <p className="muted">{mode === "chain" ? (wallet ? `Кошелёк ${wallet.slice(0, 4)}…${wallet.slice(-4)} · devnet` : "Кошелёк не подключён") : "Демо-режим, всё хранится в этом браузере"}</p>
       </div>
       <div className="stat-grid">

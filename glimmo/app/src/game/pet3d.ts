@@ -28,6 +28,8 @@ export type Motion = {
   speed?: number;
   air?: boolean;
   sleepy?: boolean;
+  /** поворот на ходу: −1 вправо … 1 влево */
+  turn?: number;
 };
 export type Pet3D = {
   root: THREE.Group;
@@ -823,6 +825,7 @@ export function buildPet3D(dna: number[], stage: number, form = 0, outfit: Outfi
   let phase = 0;
   let sp1 = 0; // сглаженная скорость
   let air = 0;
+  let tn = 0;
   let em: { k: Emote; t0: number } | null = null;
   let emoteReq: Emote | null = null;
   let nextLook = 0;
@@ -835,7 +838,7 @@ export function buildPet3D(dna: number[], stage: number, form = 0, outfit: Outfi
   const restBody = B.body.position.clone();
   const halo = head.getObjectByName("halo");
 
-  const update = ({ t: T, dt, speed = 0, air: inAir = false, sleepy = false }: Motion) => {
+  const update = ({ t: T, dt, speed = 0, air: inAir = false, sleepy = false, turn = 0 }: Motion) => {
     const time = (T + off) * wob;
     u.uTime.value = T + off;
     sp1 += (speed - sp1) * Math.min(1, dt * 9);
@@ -896,12 +899,16 @@ export function buildPet3D(dna: number[], stage: number, form = 0, outfit: Outfi
       B.armL.rotation.set(-0.2 + w * 0.8, 0, Math.sin(time * 1.9) * 0.22);
       B.armR.rotation.set(-0.2 + w * 0.8, 0, -Math.sin(time * 1.9 + 0.6) * 0.22);
     }
-    // хвост: волна по трём костям
+    // в повороте тело наклоняется внутрь, голова смотрит туда же
+    tn += (Math.max(-1, Math.min(1, turn)) - tn) * Math.min(1, dt * 7);
+    B.body.rotation.z -= tn * (0.1 + run * 0.12) * w;
+    B.head.rotation.y += tn * 0.38 * w;
+    // хвост: волна по трём костям, в повороте отстаёт
     const tw = (sleepy ? 0.8 : 1.9) + w * 4;
     const ta = (sp.id === "cat" ? 0.26 : sp.id === "bear" || sp.id === "bunny" ? 0.1 : 0.2) * (sleepy ? 0.4 : 1);
-    B.tail1.rotation.set(-w * 0.12, Math.sin(time * tw) * ta, 0);
-    B.tail2.rotation.set(Math.sin(time * tw * 0.5) * 0.05, Math.sin(time * tw - 0.7) * ta * 1.2, 0);
-    B.tail3.rotation.set(Math.sin(time * tw * 0.5 - 0.6) * 0.09, Math.sin(time * tw - 1.4) * ta * 1.5, 0);
+    B.tail1.rotation.set(-w * 0.12, Math.sin(time * tw) * ta - tn * 0.3, 0);
+    B.tail2.rotation.set(Math.sin(time * tw * 0.5) * 0.05, Math.sin(time * tw - 0.7) * ta * 1.2 - tn * 0.35, 0);
+    B.tail3.rotation.set(Math.sin(time * tw * 0.5 - 0.6) * 0.09, Math.sin(time * tw - 1.4) * ta * 1.5 - tn * 0.4, 0);
     // уши
     const tq = twitch > 0 && T - twitch < 0.35 ? Math.sin(((T - twitch) / 0.35) * Math.PI * 3) * 0.22 : 0;
     const gill = sp.id === "axolotl" ? Math.sin(time * 2.2) * 0.12 : 0;

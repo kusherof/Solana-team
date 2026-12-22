@@ -273,7 +273,7 @@ export default function Arena({ pets, params, outfits, board, rating, wins, loss
     return (
       <main className="view">
         <div className="view-head">
-          <h1>⚔️ Арена</h1>
+          <h1>Арена</h1>
           <p className="muted">Сражаются вылупившиеся питомцы. Сначала выведите питомца из яйца.</p>
         </div>
       </main>
@@ -285,7 +285,7 @@ export default function Arena({ pets, params, outfits, board, rating, wins, loss
     const head = (
       <>
         <div className="view-head">
-          <h1>⚔️ Арена</h1>
+          <h1>Арена</h1>
           <p className="muted">Пошаговые 3D-бои: приём выбирается одновременно, как в «камень-ножницы-бумага».</p>
         </div>
         <div className="arena-tabs" role="tablist">

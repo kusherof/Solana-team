@@ -121,9 +121,11 @@ export class Arena3D {
   private buildWorld() {
     const s = this.scene;
     s.environment = envFor(this.renderer);
-    s.environmentIntensity = 0.55;
-    const key = studioLights(s, 1024);
-    key.position.set(3, 7, 6);
+    s.environmentIntensity = 0.45;
+    const key = studioLights(s, 2048, 0.3);
+    key.intensity = 3.1;
+    key.position.set(4.6, 6.6, 4);
+    key.shadow.radius = 4;
     Object.assign(key.shadow.camera, { left: -5, right: 5, top: 5, bottom: -5, far: 22 });
     key.shadow.camera.updateProjectionMatrix();
 

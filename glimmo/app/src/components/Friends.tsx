@@ -93,7 +93,7 @@ export default function Friends({ api, missing, params, busy, act, onTeam, onVie
     return (
       <main className="view">
         <div className="view-head">
-          <h1>👥 Друзья</h1>
+          <h1>Друзья</h1>
         </div>
         <div className="panel hero">
           <h2>Друзья и чат скоро появятся в devnet</h2>
@@ -133,7 +133,7 @@ export default function Friends({ api, missing, params, busy, act, onTeam, onVie
   return (
     <main className={`view friends-view ${cur ? "has-chat" : ""}`}>
       <div className="view-head">
-        <h1>👥 Друзья</h1>
+        <h1>Друзья</h1>
         <p className="muted">
           {chain ? "Заявки и сообщения хранятся в программе glimmo_social в devnet: каждое действие — транзакция." : "Демо: игроки-боты принимают заявки и отвечают в чате."}
         </p>

@@ -16,7 +16,8 @@ export function envFor(r: THREE.WebGLRenderer): THREE.Texture {
 }
 
 /** Три источника: тёплый ключевой, холодный контровой и мягкое заполнение. */
-export function studioLights(s: THREE.Scene, shadow = 1024) {
+/** fill — сила подсветки сзади и сбоку: чем она меньше, тем заметнее тени. */
+export function studioLights(s: THREE.Scene, shadow = 1024, fill = 1) {
   const key = new THREE.DirectionalLight(0xfff0dd, 2.5);
   key.position.set(2.2, 4.2, 4);
   key.castShadow = shadow > 0;
@@ -28,9 +29,9 @@ export function studioLights(s: THREE.Scene, shadow = 1024) {
   c.far = 14;
   key.shadow.bias = -0.0015;
   key.shadow.normalBias = 0.03;
-  const back = new THREE.DirectionalLight(0x9a8cff, 2.2);
+  const back = new THREE.DirectionalLight(0x9a8cff, 2.2 * fill);
   back.position.set(-3, 2.4, -4);
-  const side = new THREE.DirectionalLight(0xff9ad8, 0.9);
+  const side = new THREE.DirectionalLight(0xff9ad8, 0.9 * fill);
   side.position.set(4, 1, -2);
   s.add(key, back, side);
   return key;
