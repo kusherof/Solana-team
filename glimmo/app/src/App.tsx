@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAnchorWallet } from "@solana/wallet-adapter-react";
 import { WalletMultiButton } from "@solana/wallet-adapter-react-ui";
 import PetSvg from "./components/PetSvg";
@@ -6,7 +6,6 @@ import Particles, { Kind, ParticlesHandle } from "./components/Particles";
 import { DemoBackend } from "./game/demo";
 import { ChainBackend, PROGRAM_ID, explorerAddr, explorerTx } from "./game/chain";
 import {
-  BODY_NAMES,
   Backend,
   EYE_NAMES,
   FORM_NAMES,
@@ -39,13 +38,14 @@ import {
   xpMultiplier,
   xpNeed,
 } from "./game/model";
+import { MARK_NAMES, SPECIES, TEMPERS, lookOf } from "./game/species";
 import { setSound, sfx, soundOn } from "./game/sound";
 import { Cups, Starfall } from "./components/MiniGames";
 import Arena, { DuelOutcome } from "./components/Arena";
 import type { Ally, TeamOutcome } from "./components/TeamBattle";
 import Friends from "./components/Friends";
 import { ChainSocial, DemoSocial, Friend, SocialApi } from "./game/social";
-import { CopyButton, DevnetGuide, IS_MOBILE, TokensCard } from "./components/DevnetGuide";
+import { CopyButton, DevnetGuide, FaucetButton, IS_MOBILE, Journey, TokensCard, solNeed } from "./components/DevnetGuide";
 import { Pet3DView, has3D, use3D } from "./components/Pet3D";
 import type { PetStage3D, Reaction } from "./game/stage3d";
 import { ELEMENTS, makeFighter } from "./game/battle";
@@ -65,7 +65,10 @@ import {
   saveExtras,
   track,
   unlock,
+  worldEvent,
 } from "./game/extras";
+
+const World = lazy(() => import("./components/World"));
 
 type Mode = "demo" | "chain";
 type LogItem = { id: number; text: string; sig?: string; ok: boolean; t: number };
@@ -73,9 +76,10 @@ type Banner = { title: string; sub: string; key: number } | null;
 type Float = { id: number; text: string; cls: string };
 type Toast = { id: number; icon: string; title: string; sub: string };
 type Comet = { id: number; top: number; dir: 1 | -1 };
-type View = "title" | "home" | "collection" | "arena" | "friends" | "shop" | "board" | "profile";
+type View = "title" | "world" | "home" | "collection" | "arena" | "friends" | "shop" | "board" | "profile";
 const NAV: { id: View; icon: string; label: string; short?: string }[] = [
   { id: "home", icon: "🏠", label: "Дом" },
+  { id: "world", icon: "🌍", label: "Мир" },
   { id: "collection", icon: "🐾", label: "Коллекция", short: "Стая" },
   { id: "arena", icon: "⚔️", label: "Арена" },
   { id: "friends", icon: "👥", label: "Друзья" },
@@ -205,7 +209,7 @@ export default function App() {
   const toast = (icon: string, title: string, sub: string) => {
     const id = Date.now() + Math.random();
     setToasts((t) => [...t, { id, icon, title, sub }].slice(-3));
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 3200);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), Math.max(3200, sub.length * 70));
   };
   const commit = (e: Extras) => {
     // достижения, которые проверяются по состоянию
@@ -214,6 +218,9 @@ export default function App() {
       ["first-win", e.wins >= 1],
       ["wins-10", e.wins >= 10],
       ["rating-1100", e.rating >= 1100],
+      ["zones-7", e.world.zones.length >= 7],
+      ["relics-8", e.world.relics.length >= 8],
+      ["sky-chest", !!e.world.chestDay],
       ["quests-3", e.questsDone >= 3],
       ["dress", Object.values(e.outfits).some((o) => Object.values(o).some(Boolean))],
       ["full-look", Object.values(e.outfits).some((o) => Object.values(o).filter(Boolean).length >= 3)],
@@ -249,7 +256,8 @@ export default function App() {
     }
   }, [mode]);
 
-  const refresh = useCallback(async () => {
+  /** light — тихое обновление по таймеру: без рейтинга, а сбой сети не прячет игру. */
+  const refresh = useCallback(async (light?: unknown) => {
     if (!backend) {
       setState(null);
       setLoadErr(null);
@@ -261,9 +269,11 @@ export default function App() {
       setLoadErr(null);
       setSelected((cur) => (cur && s.pets.some((p) => p.key === cur) ? cur : s.pets[0]?.key ?? null));
     } catch (e: any) {
+      if (light === true) return;
       setLoadErr(e?.message ?? String(e));
       setState(null);
     }
+    if (light === true) return;
     backend
       .leaderboard()
       .then(setBoard)
@@ -273,6 +283,20 @@ export default function App() {
   useEffect(() => {
     refresh();
   }, [refresh]);
+
+  // Devnet живёт и без нас: пришли SOL с крана, друг походил в дуэли. Обновляемся сами
+  useEffect(() => {
+    if (mode !== "chain" || !backend) return;
+    const pull = () => !document.hidden && !busyRef.current && refresh(true);
+    const i = setInterval(pull, 12000);
+    document.addEventListener("visibilitychange", pull);
+    window.addEventListener("focus", pull);
+    return () => {
+      clearInterval(i);
+      document.removeEventListener("visibilitychange", pull);
+      window.removeEventListener("focus", pull);
+    };
+  }, [mode, backend, refresh]);
 
   const params = state?.params;
   const tick3 = Math.floor(Date.now() / 3000);
@@ -311,6 +335,7 @@ export default function App() {
     } catch (e: any) {
       sfx.error();
       pushLog(`${label}: ${e?.message ?? e}`, false);
+      toast("⚠️", label, String(e?.message ?? e));
       react("react-no");
       await refresh();
     } finally {
@@ -428,6 +453,12 @@ export default function App() {
         float(`+${m[2]} XP`, "f-xp", 250);
       }
     });
+  const claimFood = () =>
+    act("Кормушка", () => backend!.claimFood(), () => {
+      sfx.coin();
+      float(`+${params?.foodPerClaim ?? ""} 🍖`, "f-food");
+      progress("food");
+    });
   const play = (p: Pet, label = "Играть") =>
     act(label, () => backend!.play(p), (r) => {
       sfx.play();
@@ -501,6 +532,25 @@ export default function App() {
     window.scrollTo({ top: 0 });
   };
   const canPlay = !!pet && !!params && pet.hatched && pet.satiety >= MIN_SATIETY_TO_PLAY && playLeft <= 0;
+  // Находки в открытом мире: возвращает, сколько кристаллов досталось
+  const worldGain = (ev: Parameters<typeof worldEvent>[1]): number => {
+    const r = worldEvent(exRef.current, ev);
+    for (const q of r.done) toast("📜", "Задание выполнено", `${q.text} · заберите +${q.reward} 💎`);
+    commit(r.e);
+    if (r.gems > 1) pushLog(`Открытый мир · +${r.gems} 💎`, true);
+    return r.gems;
+  };
+  // Питомец друга или прохожего становится напарником на арене
+  const takeToTeam = (pet: Pet, owner: string) => {
+    setAllies((cur) => (cur.some((a) => a.pet.key === pet.key) ? cur : [{ pet, owner }, ...cur]));
+    setTeamMate(pet.key);
+    try {
+      localStorage.setItem("glimmo-arena-tab", "team");
+    } catch {
+      /* пусто */
+    }
+    go("arena");
+  };
   // Итог мини-игры: кристаллы сразу, а опыт и настроение — обычной транзакцией play
   const finishGame = (game: "starfall" | "cups", score: number, lost = false) => {
     setModal(null);
@@ -667,7 +717,7 @@ export default function App() {
       {view !== "title" && mode === "chain" && (!wallet || DEMO_ONLY) && (
         <DevnetGuide demoOnly={DEMO_ONLY} fullUrl={FULL_URL} onDemo={() => setMode("demo")} />
       )}
-      {view === "home" && mode === "chain" && wallet && state && params && !pets.length && state.sol < params.eggPrice / 1e9 + 0.01 && (
+      {view === "home" && mode === "chain" && wallet && state && params && !pets.length && state.sol < solNeed(params.eggPrice) && (
         <DevnetGuide
           demoOnly={false}
           fullUrl={FULL_URL}
@@ -686,14 +736,32 @@ export default function App() {
           </span>
           <div className="row-center">
             <button className="btn btn-play small" disabled={busy !== null} onClick={() => act("Тестовые SOL", () => (backend as ChainBackend).airdrop())}>
-              Получить 1 SOL
+              Получить SOL
             </button>
-            <CopyButton text={wallet.publicKey.toBase58()} label="Мой адрес" />
-            <a className="btn btn-ghost small" href="https://faucet.solana.com" target="_blank" rel="noreferrer">
-              faucet.solana.com ↗
-            </a>
+            <FaucetButton wallet={wallet.publicKey.toBase58()} />
           </div>
         </div>
+      )}
+      {view === "home" && mode === "chain" && wallet && state && params && (pets.length > 0 || state.sol >= solNeed(params.eggPrice)) && (
+        <Journey
+          state={state}
+          pets={pets}
+          params={params}
+          wallet={wallet.publicKey.toBase58()}
+          busy={busy !== null}
+          onAirdrop={() => act("Тестовые SOL", () => (backend as ChainBackend).airdrop())}
+          onAdopt={() => setModal("adopt")}
+          onHatch={(p) => {
+            setSelected(p.key);
+            act("Вылупить", () => backend!.hatch(p));
+          }}
+          onClaim={claimFood}
+          onFeed={(p) => {
+            setSelected(p.key);
+            feed(p, 1);
+          }}
+          onGo={go}
+        />
       )}
       {view !== "title" && loadErr && (
         <div className="hero">
@@ -714,6 +782,26 @@ export default function App() {
         </div>
       )}
 
+      {state && params && view === "world" && (
+        <Suspense fallback={<p className="view muted">Загружаю мир…</p>}>
+          <World
+            pets={pets}
+            params={params}
+            selected={selected}
+            outfits={ex.outfits}
+            ex={ex}
+            mode={mode}
+            api={socialMissing ? null : social}
+            busy={busy !== null}
+            act={act}
+            onEvent={worldGain}
+            onTalk={() => progress("chat")}
+            onExit={go}
+            onTeam={takeToTeam}
+            onView={setViewing}
+          />
+        </Suspense>
+      )}
       {view !== "title" && state && params && view === "collection" && (
         <CollectionView
           pets={pets}
@@ -740,16 +828,7 @@ export default function App() {
           onFriends={setFriendList}
           onView={setViewing}
           onDemo={() => setMode("demo")}
-          onTeam={(pet, owner) => {
-            setAllies((cur) => (cur.some((a) => a.pet.key === pet.key) ? cur : [{ pet, owner }, ...cur]));
-            setTeamMate(pet.key);
-            try {
-              localStorage.setItem("glimmo-arena-tab", "team");
-            } catch {
-              /* пусто */
-            }
-            go("arena");
-          }}
+          onTeam={takeToTeam}
         />
       )}
       {view !== "title" && state && params && view === "shop" && (
@@ -916,7 +995,7 @@ export default function App() {
                   )}
                   {comet && (
                     <button className={`comet ${comet.dir < 0 ? "rtl" : ""}`} key={comet.id} style={{ top: `${comet.top}%` }} onClick={catchComet} aria-label="Поймать падающую звезду">
-                      🌠
+                      ⭐
                     </button>
                   )}
                   <Particles ref={particles} />
@@ -1013,7 +1092,7 @@ export default function App() {
                 Раз в {fmtDuration(params.foodCooldown)} — {params.foodPerClaim} FOOD (SPL-токен, mint принадлежит программе).
                 {!state.hasPlayer && " Откроется после покупки первого яйца."}
               </p>
-              <button className="btn btn-food" disabled={!foodReady || !!busy} onClick={() => act("Кормушка", () => backend!.claimFood(), () => { sfx.coin(); float(`+${params.foodPerClaim} 🍖`, "f-food"); progress("food"); })}>
+              <button className="btn btn-food" disabled={!foodReady || !!busy} onClick={claimFood}>
                 {!state.hasPlayer ? "Сначала яйцо" : foodReady ? `Забрать ${params.foodPerClaim} 🍖` : `через ${fmtDuration(foodLeft)}`}
               </button>
             </div>
@@ -1155,6 +1234,15 @@ export default function App() {
             go("home");
           }}
         />
+      )}
+      {busy && mode === "chain" && (
+        <div className="sign-pill" role="status">
+          <span className="sign-spin" />
+          <div>
+            <b>{busy}</b>
+            <small>{busy === "Тестовые SOL" ? "прошу SOL у крана devnet" : "подтвердите в окне Phantom, затем пара секунд на сеть"}</small>
+          </div>
+        </div>
       )}
       <div className="toasts" aria-live="polite">
         {toasts.map((x) => (
@@ -1310,6 +1398,7 @@ function PetViewer({ pet, params, outfit, mine, is3D, onClose, onCare }: { pet: 
 
 function DnaPanel({ pet }: { pet: Pet }) {
   const tr = traits(pet.dna);
+  const look = lookOf(pet.dna);
   return (
     <div className="panel dna">
       <h2>ДНК</h2>
@@ -1326,8 +1415,14 @@ function DnaPanel({ pet }: { pet: Pet }) {
         </p>
       ) : (
         <dl className="traits">
-          <dt>Форма</dt>
-          <dd>{BODY_NAMES[tr.body]}</dd>
+          <dt>Вид</dt>
+          <dd>{SPECIES[look.species].name}</dd>
+          <dt>Характер</dt>
+          <dd>
+            {TEMPERS[look.temper].icon} {TEMPERS[look.temper].name}
+          </dd>
+          <dt>Знак на лбу</dt>
+          <dd>{MARK_NAMES[look.mark]}</dd>
           <dt>Цвета</dt>
           <dd>
             <Swatch h={tr.hue} />
@@ -1504,7 +1599,7 @@ function BreedModal({ pets, first, params, food, onClose, onSubmit }: { pets: Pe
       </div>
       {tb && (
         <div className="genes">
-          <GeneRow label="форма" a={ta.body} b={tb.body} render={(v) => BODY_NAMES[v]} />
+          <GeneRow label="вид" a={lookOf(a.dna).species} b={lookOf(b!.dna).species} render={(v) => SPECIES[v].name} />
           <GeneRow label="цвет" a={ta.hue} b={tb.hue} render={(v) => <Swatch h={v} />} />
           <GeneRow label="узор" a={ta.pattern} b={tb.pattern} render={(v) => PATTERN_NAMES[v]} />
           <GeneRow label="глаза" a={ta.eyes} b={tb.eyes} render={(v) => EYE_NAMES[v]} />

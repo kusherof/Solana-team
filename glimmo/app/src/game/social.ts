@@ -179,7 +179,7 @@ type DemoFriend = { addr: string; status: FriendStatus; since: number; msgs: Msg
 type DemoState = { name: string | null; friends: DemoFriend[]; v: number };
 const KEY = "glimmo-social-demo";
 
-const BOTS: (Player & { seed: number; vibe: string })[] = [
+export const BOTS: (Player & { seed: number; vibe: string })[] = [
   { addr: "MiraG1immoBot11111111111111111111111111111", name: "Мира", bot: true, seed: 11, vibe: "добрая" },
   { addr: "TimurG1immoBot1111111111111111111111111111", name: "Тимур", bot: true, seed: 23, vibe: "боец" },
   { addr: "AliyaG1immoBot1111111111111111111111111111", name: "Алия", bot: true, seed: 37, vibe: "коллекционер" },
@@ -199,7 +199,7 @@ function seeded(seed: number) {
   };
 }
 
-function botPets(bot: (typeof BOTS)[number]): Pet[] {
+export function botPets(bot: (typeof BOTS)[number]): Pet[] {
   const r = seeded(bot.seed);
   const t = now();
   return [0, 1].map((k) => {
@@ -215,14 +215,14 @@ function botPets(bot: (typeof BOTS)[number]): Pet[] {
 }
 
 /** Что ответит бот: немного «понимает» тему сообщения. */
-function botReply(bot: (typeof BOTS)[number], text: string): string {
+export function botReply(bot: (typeof BOTS)[number], text: string): string {
   const t = text.toLowerCase();
   const pick = (a: string[]) => a[Math.floor(Math.random() * a.length)];
   if (/2 ?на ?2|команд|вместе|напарник/.test(t)) return pick(["Давай! Мой питомец уже в твоей команде на арене, вкладка «2 на 2» 💪", "Я за! Бери меня напарником в бою 2 на 2", "Го 2 на 2, я прикрою защитой 🛡️"]);
   if (/дуэл|бой|арен|сраз|pvp/.test(t)) return pick(["Вызов принят! Встретимся на арене ⚔️", "Только не бей стихией в первом раунде 😅", "Давай, но я читаю ходы как Чемпион 👑"]);
   if (/питом|глимм|пет|яйц|вылуп/.test(t)) return pick([`У меня ${botPets(bot)[0].name}, ${botPets(bot)[0].level} уровня. А у тебя кто?`, "Мой вчера эволюционировал, теперь с нимбом ✨", "Скрещивала двух взрослых, вылупился сияющий!"]);
   if (/прив|здрав|салам|хай|hello|hi\b/.test(t)) return pick([`Привет! Я ${bot.name} 👋`, "Хей! Как твои Глиммы?", "Привет-привет! Давно в игре?"]);
-  if (/food|еда|корм/.test(t)) return pick(["Кормушка раз в несколько часов, не забывай забирать 🍖", "FOOD трачу на пиры, питомец потом счастливый"]);
+  if (/food|еда|корм/.test(t)) return pick(["Кормушка раз в несколько минут, не забывай забирать 🍖", "FOOD трачу на пиры, питомец потом счастливый"]);
   if (/sol|сол|токен|кран/.test(t)) return pick(["Тестовые SOL беру на faucet.solana.com, там бесплатно", "SOL нужны на яйца и место в блокчейне, FOOD — на еду"]);
   if (/спасиб|класс|круто|супер|👍|❤/.test(t)) return pick(["😊", "Обращайся!", "❤️"]);
   if (/\?$/.test(t)) return pick(["Хм, хороший вопрос 🤔", "Думаю, да!", "Не уверен, попробуй и расскажи"]);

@@ -49,10 +49,12 @@ export function humanError(e: any, extra: Record<string, string> = {}): Error {
   if (msg.includes("User rejected")) return new Error("Транзакция отменена в кошельке");
   if (msg.includes("no record of prior credit"))
     return new Error("На кошельке нет devnet SOL — пополните на faucet.solana.com");
+  if (/failed to fetch|networkerror|load failed/i.test(msg)) return new Error("Нет связи с Solana devnet. Проверьте интернет и повторите");
+  if (/debit an account|insufficient lamports|insufficient funds for rent/i.test(msg)) return new Error("Не хватает тестовых SOL: пополните кошелёк бесплатно, это шаг «Тестовые SOL»");
   if (msg.includes("insufficient")) return new Error("Недостаточно SOL или FOOD");
   if (msg.includes("Blockhash not found") || msg.includes("block height exceeded"))
     return new Error("Сеть не успела подтвердить транзакцию, попробуйте ещё раз");
-  if (msg.includes("429")) return new Error("RPC перегружен (429). Укажите свой RPC в VITE_RPC_URL");
+  if (msg.includes("429")) return new Error("Тестовая сеть перегружена запросами. Подождите полминуты и повторите");
   if (code === "AccountNotInitialized" && msg.includes("player"))
     return new Error("Сначала заведите питомца: кормушка только для хозяев");
   return new Error(msg.length > 160 ? msg.slice(0, 160) + "…" : msg);
@@ -195,14 +197,18 @@ export class ChainBackend implements Backend, PvpApi {
 
   /** Тестовые SOL с крана devnet (кран ограничивает частоту, тогда подсказываем faucet.solana.com). */
   async airdrop(): Promise<TxResult> {
-    try {
-      const sig = await this.conn.requestAirdrop(this.owner, LAMPORTS_PER_SOL);
-      const bh = await this.conn.getLatestBlockhash();
-      await this.conn.confirmTransaction({ signature: sig, ...bh }, "confirmed");
-      return { sig };
-    } catch {
-      throw new Error("Кран devnet сейчас не выдаёт SOL. Возьмите их на faucet.solana.com (вставьте адрес кошелька) и обновите страницу");
+    // кран часто отказывает в целом SOL, но отдаёт меньшую сумму; на яйцо хватает и 0,2
+    for (const amount of [1, 0.5, 0.2]) {
+      try {
+        const sig = await this.conn.requestAirdrop(this.owner, amount * LAMPORTS_PER_SOL);
+        const bh = await this.conn.getLatestBlockhash();
+        await this.conn.confirmTransaction({ signature: sig, ...bh }, "confirmed");
+        return { sig, message: `+${amount} тестовых SOL` };
+      } catch {
+        /* пробуем меньше */
+      }
     }
+    throw new Error("Кран внутри игры сейчас занят. Откройте faucet.solana.com, вставьте свой адрес и выберите Devnet: баланс здесь обновится сам");
   }
 
   async adopt(name: string): Promise<TxResult> {

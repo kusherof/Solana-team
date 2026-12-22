@@ -1,0 +1,867 @@
+// Экран открытого мира: вход, управление, карта, чаты и карточки игроков.
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import PetSvg from "./PetSvg";
+import { has3D } from "./Pet3D";
+import { Pet, Params, TxResult, now, stageOf } from "../game/model";
+import { basePet } from "../game/demo";
+import { BOTS, Friend, Msg, SocialApi, botPets, botReply, shortAddr, textOk } from "../game/social";
+import { Extras, Outfit, SHARD_CAP, skyChestReady } from "../game/extras";
+import { Avatar, Near, RELICS, World3D } from "../game/world3d";
+import { ZONES, ZoneId, terrainPicture } from "../game/nature";
+import { Channel, MAX_CHAT, NetState, Profile, WorldNet, cleanText, tidy } from "../game/net";
+import type { Emote } from "../game/pet3d";
+import { SPECIES, lookOf } from "../game/species";
+import { sfx } from "../game/sound";
+import { IS_MOBILE } from "./DevnetGuide";
+
+type Props = {
+  pets: Pet[];
+  params: Params;
+  selected: string | null;
+  outfits: Record<string, Outfit>;
+  ex: Extras;
+  mode: "demo" | "chain";
+  api: SocialApi | null;
+  busy: boolean;
+  act: (label: string, f: () => Promise<TxResult>, after?: () => void) => Promise<void>;
+  onEvent: (ev: { shard: true } | { zone: string } | { relic: number } | { chest: true }) => number;
+  onTalk: () => void;
+  onExit: (to: "home" | "arena" | "shop") => void;
+  onTeam: (pet: Pet, owner: string) => void;
+  onView: (pet: Pet) => void;
+};
+type Line = { id: number; from: string; who: string; text: string; ch: Channel | "sys"; mine?: boolean; bot?: boolean };
+type Tab = "world" | "near" | "pm";
+type Card = { id: string; bot: boolean; p: Profile; seed?: number };
+
+const EMOTES: [Emote, string, string][] = [
+  ["wave", "👋", "Помахать"],
+  ["dance", "🕺", "Танец"],
+  ["love", "💖", "Любовь"],
+  ["spin", "🌀", "Кувырок"],
+  ["sit", "🧘", "Сесть"],
+  ["sleep", "😴", "Поспать"],
+];
+const HOMES: ZoneId[] = ["plaza", "forest", "sakura", "lake", "beach", "crystal"];
+const NEAR = 16;
+const read = (k: string) => {
+  try {
+    return localStorage.getItem(k);
+  } catch {
+    return null;
+  }
+};
+const write = (k: string, v: string) => {
+  try {
+    localStorage.setItem(k, v);
+  } catch {
+    /* пусто */
+  }
+};
+const GUEST: Avatar & { level: number } = { name: "Искра", dna: [0, 18, 150, 2, 0, 1, 100, 1, 90, 40, ...Array(22).fill(77)], stage: 3, form: 1, level: 1 };
+
+/** Что расскажет житель: подсказки по миру и по игре. */
+function gossip(i: number, found: number[]): string {
+  const left = RELICS.map((r, k) => ({ ...r, k })).filter((r) => !found.includes(r.k));
+  const tips = [
+    ...left.map((r) => `Говорят, золотой Глимм спрятан ${r.hint}.`),
+    "На парящих островах стоит сундук. Он полон каждый день!",
+    "Пробел дважды — и прыгнешь ещё выше.",
+    "Три осколка дают один кристалл, а на кристаллы в лавке есть наряды.",
+    "Портал у площади ведёт прямо на арену.",
+    "FOOD бери в кормушке дома: и покормить, и поставить в дуэли.",
+  ];
+  return tips[i % tips.length];
+}
+
+export default function World(props: Props) {
+  const { pets, params, selected, outfits, ex, mode, api } = props;
+  const own = useMemo(() => pets.filter((p) => p.hatched), [pets]);
+  const [pick, setPick] = useState<string>(() => (own.find((p) => p.key === selected) ?? own[0])?.key ?? "guest");
+  const [player, setPlayer] = useState(() => read("glimmo-world-name") ?? "");
+  const [online, setOnline] = useState(() => read("glimmo-world-online") !== "0");
+  const [inside, setInside] = useState(false);
+  useEffect(() => {
+    // имя из раздела «Друзья», если игрок уже представился
+    if (!player) api?.myName().then((n) => n && setPlayer((c) => c || cleanText(n, 20))).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api]);
+  const me = useMemo<Profile>(() => {
+    const p = own.find((x) => x.key === pick);
+    const a = p ? { name: p.name, dna: Array.from(p.dna), stage: Math.max(1, stageOf(p, params)), form: p.form, outfit: outfits[p.key] ?? {}, level: p.level } : GUEST;
+    return { ...a, player: cleanText(player, 20) || a.name, addr: mode === "chain" ? api?.myAddr : undefined };
+  }, [pick, player, own, params, outfits, mode, api]);
+
+  if (!has3D())
+    return (
+      <main className="view">
+        <div className="panel hero">
+          <h2>Открытому миру нужен 3D</h2>
+          <p>В этом браузере выключен WebGL. Откройте игру в свежем Chrome, Edge, Firefox или Safari.</p>
+        </div>
+      </main>
+    );
+  if (inside) return <Island {...props} me={me} online={online} onLeave={() => setInside(false)} />;
+
+  return (
+    <main className="view world-gate">
+      <div className="gate-art">
+        <div className="gate-pet">
+          <PetSvg dna={me.dna} stage={me.stage} form={me.form} outfit={me.outfit} mood={95} size={260} />
+        </div>
+        <div className="gate-zones" aria-hidden>
+          {ZONES.map((z) => (
+            <span key={z.id}>
+              {z.icon} {z.name}
+            </span>
+          ))}
+        </div>
+      </div>
+      <div className="panel gate-form">
+        <h1>🌍 Остров Глиммов</h1>
+        <p className="muted">Гуляйте питомцем по острову, ищите золотых Глиммов и болтайте с теми, кто рядом.</p>
+        <h3 className="fr-sub">Кем пойдёте</h3>
+        <div className="gate-pets">
+          {own.map((p) => (
+            <button key={p.key} className={pick === p.key ? "on" : ""} aria-pressed={pick === p.key} onClick={() => (sfx.click(), setPick(p.key))}>
+              <PetSvg dna={p.dna} stage={stageOf(p, params)} form={p.form} outfit={outfits[p.key]} mood={90} size={68} />
+              <small>{p.name}</small>
+            </button>
+          ))}
+          {!own.length && (
+            <button className="on" aria-pressed>
+              <PetSvg dna={GUEST.dna} stage={3} form={1} mood={90} size={68} />
+              <small>Искра (на прокат)</small>
+            </button>
+          )}
+        </div>
+        <label className="fr-sub" htmlFor="gate-name">
+          Как вас называть
+        </label>
+        <div className="fr-form">
+          <input id="gate-name" value={player} maxLength={20} placeholder={me.name} onChange={(e) => setPlayer(e.target.value)} />
+        </div>
+        <label className="gate-online">
+          <input type="checkbox" checked={online} onChange={(e) => setOnline(e.target.checked)} />
+          <span>
+            <b>Играть вместе с другими</b>
+            <small className="muted">
+              Браузеры игроков соединяются напрямую, поэтому другим участникам технически виден ваш IP-адрес{mode === "chain" ? ", а в игре — ещё и адрес кошелька, чтобы вас могли добавить в друзья" : ""}. Без галочки остров
+              будет только вашим.
+            </small>
+          </span>
+        </label>
+        <button
+          className="btn btn-big btn-play"
+          onClick={() => {
+            sfx.click();
+            write("glimmo-world-name", player.trim());
+            write("glimmo-world-online", online ? "1" : "0");
+            setInside(true);
+          }}
+        >
+          Войти в мир
+        </button>
+      </div>
+    </main>
+  );
+}
+
+let lineId = 1;
+
+function Island({ me, online, ex, mode, api, busy, act, onEvent, onTalk, onExit, onTeam, onView, onLeave, pets, params, outfits }: Props & { me: Profile; online: boolean; onLeave: () => void }) {
+  const host = useRef<HTMLDivElement>(null);
+  const world = useRef<World3D | null>(null);
+  const net = useRef<WorldNet | null>(null);
+  const [ready, setReady] = useState(false);
+  const [state, setState] = useState<NetState>("off");
+  const [zone, setZone] = useState<ZoneId>("plaza");
+  const [zoneNote, setZoneNote] = useState<{ id: ZoneId; key: number } | null>(null);
+  const [near, setNear] = useState<Near>(null);
+  const [card, setCard] = useState<Card | null>(null);
+  const [people, setPeople] = useState<Record<string, Profile>>({});
+  const [lines, setLines] = useState<Line[]>([]);
+  const [tab, setTab] = useState<Tab>("world");
+  const touch = useMemo(() => IS_MOBILE || (typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse)").matches), []);
+  const [chatOpen, setChatOpen] = useState(!touch);
+  const [unread, setUnread] = useState(0);
+  const [pm, setPm] = useState<string | null>(null);
+  const [text, setText] = useState("");
+  const [warn, setWarn] = useState("");
+  const [mapOpen, setMapOpen] = useState(false);
+  const [emo, setEmo] = useState(false);
+  const [help, setHelp] = useState(() => !read("glimmo-world-help"));
+  const [gain, setGain] = useState<{ text: string; key: number } | null>(null);
+  const [friends, setFriends] = useState<Friend[]>([]);
+  const muted = useRef(new Set<string>());
+  const talkN = useRef(Math.floor(Math.random() * 8));
+  const cb = useRef({ onEvent, onExit, onTalk, ex, people, card, chatOpen, tab, pm });
+  cb.current = { onEvent, onExit, onTalk, ex, people, card, chatOpen, tab, pm };
+
+  const residents = useMemo(
+    () =>
+      BOTS.map((b, i) => {
+        const p = botPets(b)[0];
+        const prof: Profile = { player: b.name, name: p.name, dna: Array.from(p.dna), stage: 3, form: p.form, level: p.level, outfit: [{ hat: "flower" }, { neck: "scarf" }, { face: "monocle" }, { hat: "beanie" }, { hat: "bow" }, { neck: "medal" }][i] };
+        return { id: `npc-${i}`, bot: b, prof, zone: HOMES[i] };
+      }),
+    [],
+  );
+  const push = useCallback((l: Omit<Line, "id">) => {
+    setLines((c) => [...c, { ...l, id: lineId++ }].slice(-120));
+    if (!l.mine && l.ch !== "sys" && !cb.current.chatOpen) setUnread((n) => n + 1);
+  }, []);
+  const flash = (t: string) => setGain({ text: t, key: Date.now() });
+
+  /* ---------- мир и сеть ---------- */
+  useEffect(() => {
+    let w: World3D | null = null;
+    let n: WorldNet | null = null;
+    // даём экрану загрузки нарисоваться
+    const boot = setTimeout(() => {
+      if (!host.current) return;
+      const found = cb.current.ex.world.relics;
+      w = new World3D(
+        host.current,
+        { ...me, name: me.player },
+        {
+          onReady: () => setReady(true),
+          onZone: (z) => {
+            setZone(z);
+            setZoneNote({ id: z, key: Date.now() });
+            cb.current.onEvent({ zone: z });
+          },
+          onShard: () => {
+            sfx.coin();
+            const g = cb.current.onEvent({ shard: true });
+            if (g) flash(`+${g} 💎`);
+          },
+          onRelic: (id) => {
+            sfx.chest();
+            const g = cb.current.onEvent({ relic: id });
+            flash(`Золотой Глимм найден! +${g} 💎`);
+          },
+          onNear: setNear,
+          onAct: (k) => {
+            if (k.kind === "portal") cb.current.onExit("arena");
+            else if (k.kind === "shop") cb.current.onExit("shop");
+            else if (k.kind === "fire") {
+              w?.emote("me", "sit");
+              net.current?.emote("sit");
+            } else if (k.kind === "chest") {
+              const g = cb.current.onEvent({ chest: true });
+              if (g) {
+                sfx.chest();
+                w?.openChest();
+                flash(`Небесный сундук! +${g} 💎`);
+              }
+            } else openCard(k.id);
+          },
+        },
+        { mobile: touch, relicsFound: found, chestOpen: !skyChestReady(cb.current.ex), day: (Date.now() / 720000) % 1 },
+      );
+      world.current = w;
+      setReady(true);
+      for (const r of residents) w.addNpc(r.id, { ...r.prof, name: r.bot.name }, r.zone);
+      if (import.meta.env.DEV) (window as any).__world = w;
+      const mate = pets.filter((p) => p.hatched && p.name !== me.name)[0];
+      if (mate && !touch) w.setMate({ name: mate.name, dna: Array.from(mate.dna), stage: Math.max(1, stageOf(mate, params)), form: mate.form, outfit: outfits[mate.key] });
+      if (!online) return;
+      n = new WorldNet(me, {
+        onState: setState,
+        onJoin: (id, p, at) => {
+          const fresh = !(id in cb.current.people);
+          w!.addPlayer(id, { ...p, name: p.player }, at ?? undefined);
+          setPeople((c) => ({ ...c, [id]: p }));
+          if (fresh) {
+            push({ from: id, who: "", ch: "sys", text: `${p.player} теперь на острове` });
+            sfx.pat();
+          }
+        },
+        onLeave: (id) => {
+          w!.remove(id);
+          const p = cb.current.people[id];
+          if (p) push({ from: id, who: "", ch: "sys", text: `${p.player} уходит` });
+          setPeople(({ [id]: _, ...rest }) => rest);
+          if (cb.current.card?.id === id) setCard(null);
+        },
+        onMove: (id, p) => w!.movePlayer(id, p),
+        onChat: (id, ch, t) => {
+          if (muted.current.has(id)) return;
+          push({ from: id, who: cb.current.people[id]?.player ?? "Игрок", ch, text: t });
+          if (ch !== "pm") w!.say(id, t);
+          else sfx.pat();
+        },
+        onEmote: (id, k) => !muted.current.has(id) && w!.emote(id, k),
+      });
+      net.current = n;
+      n.startPose(() => w!.myPose());
+      n.join();
+    }, 60);
+    // жители иногда говорят вслух
+    const chatter = setInterval(() => {
+      const c = world.current && residents.filter((r) => world.current!.distTo(r.id) < 20);
+      if (c?.length && Math.random() < 0.5) world.current!.say(c[Math.floor(Math.random() * c.length)].id, ["Какой сегодня закат!", "Ла-ла-ла…", "Видели? Осколок блестит!", "Хорошо у нас на острове", "Привет, привет!"][Math.floor(Math.random() * 5)]);
+    }, 9000);
+    document.body.classList.add("in-world");
+    return () => {
+      clearTimeout(boot);
+      clearInterval(chatter);
+      document.body.classList.remove("in-world");
+      n?.leave();
+      w?.dispose();
+      world.current = null;
+      net.current = null;
+    };
+    // мир создаётся один раз на вход
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!zoneNote) return;
+    const t = setTimeout(() => setZoneNote(null), 3200);
+    return () => clearTimeout(t);
+  }, [zoneNote]);
+  useEffect(() => {
+    if (!gain) return;
+    const t = setTimeout(() => setGain(null), 1800);
+    return () => clearTimeout(t);
+  }, [gain]);
+  useEffect(() => {
+    if (!warn) return;
+    const t = setTimeout(() => setWarn(""), 2600);
+    return () => clearTimeout(t);
+  }, [warn]);
+
+  /* ---------- друзья ---------- */
+  const loadFriends = useCallback(() => {
+    api?.friends().then(setFriends).catch(() => {});
+  }, [api]);
+  useEffect(() => {
+    loadFriends();
+    const i = setInterval(loadFriends, api?.kind === "chain" ? 20000 : 3000);
+    return () => clearInterval(i);
+  }, [loadFriends, api]);
+  const statusOf = (addr?: string) => friends.find((f) => f.addr === addr)?.status;
+  const mates = friends.filter((f) => f.status === "friend");
+
+  /* ---------- карточка и разговор ---------- */
+  function openCard(id: string) {
+    const r = residents.find((x) => x.id === id);
+    const p = r?.prof ?? cb.current.people[id];
+    if (!p) return;
+    sfx.click();
+    world.current?.greet(id);
+    setCard({ id, bot: !!r, p: r ? { ...p, addr: r.bot.addr } : p });
+  }
+  const asPet = (c: Card): Pet => {
+    const p = basePet(900000 + Math.floor(Math.random() * 90000), c.p.name, c.p.dna, now());
+    return { ...p, key: `world-${c.id}`, level: c.p.level, form: c.p.form, mood: 85, owner: c.p.addr ?? c.id };
+  };
+  const talk = (id: string, said?: string) => {
+    const r = residents.find((x) => x.id === id);
+    if (!r) return;
+    const answer = said ? botReply(r.bot, said) : gossip(talkN.current++, cb.current.ex.world.relics);
+    setTimeout(() => {
+      if (!world.current) return;
+      world.current.say(id, answer);
+      push({ from: id, who: r.bot.name, ch: "near", text: answer, bot: true });
+    }, said ? 900 : 100);
+  };
+
+  const send = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const t = tidy(cleanText(text, MAX_CHAT));
+    if (!t) return;
+    const w = world.current;
+    if (tab === "pm") {
+      if (!pm) return;
+      if (pm.startsWith("f:")) {
+        if (!api || busy || !textOk(t)) return setWarn(textOk(t) ? "Предыдущее сообщение ещё отправляется" : "Слишком длинно для личного сообщения");
+        act("Сообщение", () => api.send(pm.slice(2), t), () => {
+          setText("");
+          loadPm();
+        });
+        onTalk();
+        return;
+      }
+      const id = pm.slice(2);
+      if (!net.current?.chat("pm", t, [id])) return setWarn("Помедленнее: подождите пару секунд");
+      push({ from: id, who: me.player, ch: "pm", text: t, mine: true });
+    } else {
+      const to = tab === "near" ? Object.keys(people).filter((id) => (w?.distTo(id) ?? 1e9) < NEAR) : undefined;
+      if (net.current && !net.current.chat(tab, t, to)) return setWarn("Помедленнее: подождите пару секунд");
+      push({ from: "me", who: me.player, ch: tab, text: t, mine: true });
+      w?.say("me", t);
+      // ближайший житель отвечает
+      const r = residents.map((x) => ({ x, d: w?.distTo(x.id) ?? 1e9 })).sort((a, b) => a.d - b.d)[0];
+      if (r && r.d < 7) talk(r.x.id, t);
+    }
+    setText("");
+    onTalk();
+  };
+
+  /* ---------- личные сообщения друзей ---------- */
+  const [pmMsgs, setPmMsgs] = useState<Msg[]>([]);
+  const loadPm = useCallback(() => {
+    if (pm?.startsWith("f:")) api?.messages(pm.slice(2)).then(setPmMsgs).catch(() => {});
+  }, [pm, api]);
+  useEffect(() => {
+    setPmMsgs([]);
+    loadPm();
+    if (!pm?.startsWith("f:") || tab !== "pm" || !chatOpen) return;
+    const i = setInterval(loadPm, api?.kind === "chain" ? 7000 : 900);
+    return () => clearInterval(i);
+  }, [loadPm, pm, tab, chatOpen, api]);
+
+  const emote = (k: Emote) => {
+    world.current?.emote("me", k);
+    net.current?.emote(k);
+    setEmo(false);
+  };
+  const openPm = (key: string) => {
+    setPm(key);
+    setTab("pm");
+    setChatOpen(true);
+    setUnread(0);
+    setCard(null);
+  };
+
+  /* ---------- клавиши интерфейса ---------- */
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const f = (e: KeyboardEvent) => {
+      const typing = /INPUT|TEXTAREA/.test((document.activeElement as HTMLElement)?.tagName ?? "");
+      if (e.key === "Escape") {
+        if (typing) (document.activeElement as HTMLElement).blur();
+        setCard(null);
+        setMapOpen(false);
+        setEmo(false);
+        setHelp(false);
+        return;
+      }
+      if (typing) return;
+      if (e.key === "Enter" && !(document.activeElement instanceof HTMLButtonElement)) {
+        e.preventDefault();
+        setChatOpen(true);
+        setUnread(0);
+        setTimeout(() => input.current?.focus(), 30);
+      } else if (e.code === "KeyM") setMapOpen((v) => !v);
+      else if (/^Digit[1-6]$/.test(e.code) && !e.repeat) emote(EMOTES[Number(e.code[5]) - 1][0]);
+    };
+    window.addEventListener("keydown", f);
+    return () => window.removeEventListener("keydown", f);
+  }, []);
+
+  const count = Object.keys(people).length;
+  const z = ZONES.find((k) => k.id === zone)!;
+  const actLabel = near && (near.kind === "npc" || near.kind === "player" ? `Поговорить: ${near.label}` : near.label);
+  const sp = card && SPECIES[lookOf(card.p.dna).species];
+  const st = card && statusOf(card.p.addr);
+
+  return (
+    <div className={`world ${touch ? "is-touch" : ""} ${chatOpen ? "chat-on" : ""}`}>
+      <div className="world-host" ref={host} />
+      {!ready && (
+        <div className="world-load" role="status">
+          <span className="logo-mark">◉</span>
+          <b>Выращиваем остров…</b>
+          <small className="muted">сажаем деревья и зажигаем светлячков</small>
+        </div>
+      )}
+
+      <div className="w-top">
+        <button className="w-btn" onClick={() => (sfx.click(), onLeave(), onExit("home"))} aria-label="Выйти из мира домой">
+          🏠
+        </button>
+        <div className="w-pill">
+          <span>
+            {z.icon} {z.name}
+          </span>
+          <small className={`w-net s-${state}`}>
+            {!online ? "один на острове" : state === "on" ? (count ? `в сети ещё ${count}` : "вы первый, ждём гостей") : state === "error" ? "сеть недоступна" : "ищу игроков…"}
+          </small>
+        </div>
+      </div>
+      <div className="w-right">
+        <MiniMap world={world} open={mapOpen} onToggle={() => (sfx.click(), setMapOpen((v) => !v))} onGo={(id) => (sfx.level(), world.current?.teleport(id), setMapOpen(false))} />
+        <div className="w-goals">
+          <span title="Кристаллы">💎 {ex.crystals}</span>
+          <span title="Золотые Глиммы найдены">
+            🏺 {ex.world.relics.length}/{RELICS.length}
+          </span>
+          <span title="Осколки за сегодня: каждые 3 дают кристалл">
+            🔹 {Math.min(ex.world.shards, SHARD_CAP)}/{SHARD_CAP}
+          </span>
+          <span title="Небесный сундук">{skyChestReady(ex) ? "🎁 на небе" : "🎁 ✓"}</span>
+        </div>
+      </div>
+
+      {zoneNote && (
+        <div className="w-zone" key={zoneNote.key}>
+          <b>{ZONES.find((k) => k.id === zoneNote.id)!.name}</b>
+          <span>{ZONES.find((k) => k.id === zoneNote.id)!.about}</span>
+        </div>
+      )}
+      {gain && (
+        <div className="w-gain" key={gain.key} role="status">
+          {gain.text}
+        </div>
+      )}
+
+      {near && !card && (
+        <button className="w-act" onClick={() => world.current?.act()}>
+          {!touch && <kbd>E</kbd>} {actLabel}
+        </button>
+      )}
+
+      {/* --- чат --- */}
+      <section className="w-chat" aria-label="Чат">
+        {chatOpen ? (
+          <>
+            <div className="w-tabs" role="tablist">
+              {(
+                [
+                  ["world", "Мир"],
+                  ["near", "Рядом"],
+                  ["pm", "Личные"],
+                ] as [Tab, string][]
+              ).map(([id, label]) => (
+                <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? "on" : ""} onClick={() => setTab(id)}>
+                  {label}
+                </button>
+              ))}
+              <button className="w-x" onClick={() => setChatOpen(false)} aria-label="Свернуть чат">
+                ▾
+              </button>
+            </div>
+            {tab === "pm" ? (
+              pm ? (
+                <>
+                  <button className="link w-back" onClick={() => setPm(null)}>
+                    ← {pm.startsWith("f:") ? mates.find((f) => f.addr === pm.slice(2))?.name ?? "Друг" : people[pm.slice(2)]?.player ?? "Игрок вышел"}
+                  </button>
+                  <Lines
+                    items={
+                      pm.startsWith("f:")
+                        ? pmMsgs.map((m, i) => ({ id: i, from: "", who: m.mine ? me.player : mates.find((f) => f.addr === pm.slice(2))?.name ?? "Друг", text: m.text, ch: "pm" as const, mine: m.mine }))
+                        : lines.filter((l) => l.ch === "pm" && l.from === pm.slice(2))
+                    }
+                    empty={mode === "chain" && pm.startsWith("f:") ? "Сообщения друзьям хранятся в блокчейне: каждое подписывается в Phantom." : "Напишите первым!"}
+                  />
+                </>
+              ) : (
+                <div className="w-lines">
+                  {!mates.length && !count && <p className="muted small">Пока некому писать. Добавьте друзей или дождитесь игроков на острове.</p>}
+                  {Object.entries(people).map(([id, p]) => (
+                    <button key={id} className="w-conv" onClick={() => setPm(`p:${id}`)}>
+                      <i className="dot-on" /> {p.player} <small className="muted">сейчас на острове</small>
+                    </button>
+                  ))}
+                  {mates.map((f) => (
+                    <button key={f.addr} className="w-conv" onClick={() => setPm(`f:${f.addr}`)}>
+                      👥 {f.name}
+                      {f.bot && <em>бот</em>} <small className="muted">{f.last?.text ?? "напишите первым"}</small>
+                    </button>
+                  ))}
+                </div>
+              )
+            ) : (
+              <Lines
+                items={lines.filter((l) => l.ch === tab || (tab === "world" && l.ch === "sys"))}
+                empty={tab === "world" ? "Сообщения увидят все на острове." : "Услышат те, кто в нескольких шагах. Жители тоже отвечают."}
+                onWho={(id) => id !== "me" && openCard(id)}
+              />
+            )}
+            {(tab !== "pm" || pm) && (
+              <form onSubmit={send}>
+                <input ref={input} value={text} maxLength={MAX_CHAT} onChange={(e) => setText(e.target.value)} placeholder={tab === "world" ? "Всем на острове…" : tab === "near" ? "Тем, кто рядом…" : "Личное сообщение…"} aria-label="Сообщение" />
+                <button className="btn btn-play small" disabled={!text.trim()} aria-label="Отправить">
+                  ➤
+                </button>
+              </form>
+            )}
+            {warn && <small className="err">{warn}</small>}
+          </>
+        ) : (
+          <button className="w-btn w-chat-btn" onClick={() => (setChatOpen(true), setUnread(0))} aria-label="Открыть чат">
+            💬{unread > 0 && <i>{unread > 9 ? "9+" : unread}</i>}
+          </button>
+        )}
+      </section>
+
+      {/* --- действия --- */}
+      <div className="w-pad">
+        {emo && (
+          <div className="w-emos">
+            {EMOTES.map(([k, ic, label], i) => (
+              <button key={k} className="w-btn" onClick={() => emote(k)} title={`${label} (${i + 1})`} aria-label={label}>
+                {ic}
+              </button>
+            ))}
+          </div>
+        )}
+        <button className="w-btn" onClick={() => setEmo((v) => !v)} aria-label="Эмоции" aria-expanded={emo}>
+          😊
+        </button>
+        <button className="w-btn" onClick={() => setHelp(true)} aria-label="Управление">
+          ?
+        </button>
+        {touch && (
+          <button
+            className="w-btn w-jump"
+            aria-label="Прыжок"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              world.current?.jump();
+            }}
+          >
+            ⤒
+          </button>
+        )}
+      </div>
+      {touch && <Joystick onMove={(x, y) => world.current?.setJoy(x, y)} />}
+
+      {/* --- карточка игрока --- */}
+      {card && sp && (
+        <div className="w-card panel" role="dialog" aria-label={card.p.player}>
+          <button className="w-x" onClick={() => setCard(null)} aria-label="Закрыть">
+            ✕
+          </button>
+          <PetSvg dna={card.p.dna} stage={card.p.stage} form={card.p.form} outfit={card.p.outfit} mood={90} size={104} />
+          <div className="w-card-info">
+            <b>
+              {card.p.player} {card.bot && <em>житель · бот</em>}
+            </b>
+            <span>
+              {card.p.name} · {sp.name} · ур. {card.p.level}
+            </span>
+            {!card.bot && card.p.addr && <small className="muted">кошелёк {shortAddr(card.p.addr)}</small>}
+          </div>
+          <div className="w-card-acts">
+            {card.bot ? (
+              <button className="btn btn-play small" onClick={() => talk(card.id)}>
+                💬 Поболтать
+              </button>
+            ) : (
+              <button className="btn btn-play small" onClick={() => openPm(`p:${card.id}`)}>
+                💬 Написать
+              </button>
+            )}
+            <button className="btn btn-ghost small" onClick={() => emote("wave")}>
+              👋 Помахать
+            </button>
+            {api && card.p.addr && card.p.addr !== api.myAddr && (!card.bot || api.kind === "demo") && !st && (
+              <button
+                className="btn btn-ghost small"
+                disabled={busy}
+                title={api.kind === "chain" ? "Транзакция: место для дружбы ≈0,02 SOL, вернутся при удалении" : ""}
+                onClick={() => act("Заявка в друзья", () => api.request(card.p.addr!), loadFriends)}
+              >
+                ＋ В друзья
+              </button>
+            )}
+            {api && st === "incoming" && (
+              <button className="btn btn-ghost small" disabled={busy} onClick={() => act("Принять заявку", () => api.accept(card.p.addr!), loadFriends)}>
+                ✓ Принять дружбу
+              </button>
+            )}
+            {st === "outgoing" && <span className="muted small">заявка отправлена</span>}
+            {st === "friend" && (
+              <button className="btn btn-ghost small" onClick={() => openPm(`f:${card.p.addr}`)}>
+                👥 Чат друзей
+              </button>
+            )}
+            <button className="btn btn-ghost small" onClick={() => onTeam(asPet(card), card.p.player)} title="Копия питомца выйдет с вами в тренировочный бой">
+              ⚔️ В бой 2 на 2
+            </button>
+            <button className="btn btn-ghost small" onClick={() => onView(asPet(card))}>
+              🔍 Рассмотреть
+            </button>
+            {!card.bot && (
+              <button
+                className="btn btn-ghost small"
+                onClick={() => {
+                  muted.current.add(card.id);
+                  setLines((c) => c.filter((l) => l.from !== card.id));
+                  push({ from: "me", who: "", ch: "sys", text: `${card.p.player}: сообщения скрыты` });
+                  setCard(null);
+                }}
+              >
+                🔕 Скрыть
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {help && ready && (
+        <div className="w-help" onClick={() => (setHelp(false), write("glimmo-world-help", "1"))}>
+          <div className="panel" role="dialog" aria-label="Управление">
+            <h2>Как гулять</h2>
+            {touch ? (
+              <ul>
+                <li>🕹️ Круг слева — идти. Отведите до края, чтобы бежать</li>
+                <li>👆 Ведите пальцем по экрану — оглядеться, щипок — приблизить</li>
+                <li>⤒ Прыжок, а ещё раз в воздухе — двойной</li>
+                <li>🐾 Нажмите на питомца — откроется карточка игрока</li>
+              </ul>
+            ) : (
+              <ul>
+                <li>
+                  <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> или стрелки — идти, <kbd>Shift</kbd> — бежать
+                </li>
+                <li>
+                  <kbd>Пробел</kbd> — прыжок, дважды — двойной
+                </li>
+                <li>Ведите мышью с зажатой кнопкой — оглядеться, колесо — приблизить</li>
+                <li>
+                  <kbd>E</kbd> — действие, <kbd>Enter</kbd> — чат, <kbd>M</kbd> — карта, <kbd>1</kbd>–<kbd>6</kbd> — эмоции
+                </li>
+              </ul>
+            )}
+            <p className="muted small">Цели: 8 золотых Глиммов, голубые осколки и небесный сундук, который полон каждый день.</p>
+            <button className="btn btn-play" autoFocus>
+              Гулять!
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Lines({ items, empty, onWho }: { items: Line[]; empty: string; onWho?: (id: string) => void }) {
+  const el = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    el.current?.scrollTo({ top: el.current.scrollHeight });
+  }, [items.length]);
+  return (
+    <div className="w-lines" ref={el} aria-live="polite">
+      {!items.length && <p className="muted small">{empty}</p>}
+      {items.map((l) =>
+        l.ch === "sys" ? (
+          <p key={l.id} className="muted small">
+            {l.text}
+          </p>
+        ) : (
+          <p key={l.id} className={l.mine ? "mine" : ""}>
+            <button onClick={() => onWho?.(l.from)} disabled={!onWho || l.mine}>
+              {l.who}
+              {l.bot && <em>бот</em>}
+            </button>{" "}
+            {l.text}
+          </p>
+        ),
+      )}
+    </div>
+  );
+}
+
+function Joystick({ onMove }: { onMove: (x: number, y: number) => void }) {
+  const el = useRef<HTMLDivElement>(null);
+  const [k, setK] = useState({ x: 0, y: 0 });
+  const id = useRef<number | null>(null);
+  const move = (e: React.PointerEvent) => {
+    if (id.current !== e.pointerId) return;
+    const b = el.current!.getBoundingClientRect();
+    let x = (e.clientX - b.left - b.width / 2) / (b.width / 2);
+    let y = (e.clientY - b.top - b.height / 2) / (b.height / 2);
+    const l = Math.hypot(x, y);
+    if (l > 1) (x /= l), (y /= l);
+    setK({ x, y });
+    onMove(l < 0.14 ? 0 : x, l < 0.14 ? 0 : -y);
+  };
+  const end = (e: React.PointerEvent) => {
+    if (id.current !== e.pointerId) return;
+    id.current = null;
+    setK({ x: 0, y: 0 });
+    onMove(0, 0);
+  };
+  return (
+    <div
+      ref={el}
+      className="w-joy"
+      aria-hidden
+      onPointerDown={(e) => {
+        (document.activeElement as HTMLElement | null)?.blur?.();
+        id.current = e.pointerId;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        move(e);
+      }}
+      onPointerMove={move}
+      onPointerUp={end}
+      onPointerCancel={end}
+    >
+      <i style={{ transform: `translate(${k.x * 38}px, ${k.y * 38}px)` }} />
+    </div>
+  );
+}
+
+const MAP = 200; // половина стороны карты в метрах × 2
+function MiniMap({ world, open, onToggle, onGo }: { world: React.MutableRefObject<World3D | null>; open: boolean; onToggle: () => void; onGo: (z: ZoneId) => void }) {
+  const cv = useRef<HTMLCanvasElement>(null);
+  const base = useMemo(() => terrainPicture(256, MAP), []);
+  useEffect(() => {
+    const draw = () => {
+      const c = cv.current;
+      const g = c?.getContext("2d");
+      if (!c || !g) return;
+      const S = c.width;
+      g.clearRect(0, 0, S, S);
+      g.drawImage(base, 0, 0, S, S);
+      const w = world.current;
+      if (!w) return;
+      const to = (v: number) => ((v + MAP / 2) / MAP) * S;
+      for (const u of w.map()) {
+        if (u.kind === "mate") continue;
+        g.save();
+        g.translate(to(u.x), to(u.z));
+        if (u.kind === "me") {
+          g.rotate(-u.yaw + Math.PI);
+          g.fillStyle = "#fff";
+          g.strokeStyle = "#2a1658";
+          g.lineWidth = 3;
+          g.beginPath();
+          g.moveTo(0, -13);
+          g.lineTo(9, 10);
+          g.lineTo(0, 5);
+          g.lineTo(-9, 10);
+          g.closePath();
+          g.stroke();
+          g.fill();
+        } else {
+          g.fillStyle = u.kind === "player" ? "#5ef2ff" : "#ffcf5a";
+          g.strokeStyle = "rgba(20,10,50,.7)";
+          g.lineWidth = 2;
+          g.beginPath();
+          g.arc(0, 0, u.kind === "player" ? 7 : 5, 0, 7);
+          g.fill();
+          g.stroke();
+        }
+        g.restore();
+      }
+    };
+    draw();
+    const i = setInterval(draw, 160);
+    return () => clearInterval(i);
+  }, [base, world, open]);
+  return (
+    <div className={`w-map ${open ? "open" : ""}`}>
+      <button className="w-map-face" onClick={onToggle} aria-label={open ? "Закрыть карту" : "Открыть карту"} aria-expanded={open}>
+        <canvas ref={cv} width={360} height={360} />
+      </button>
+      {open && (
+        <>
+          {ZONES.map((z) => (
+            <button key={z.id} className="w-map-pin" style={{ left: `${((z.x + MAP / 2) / MAP) * 100}%`, top: `${((z.z + MAP / 2) / MAP) * 100}%` }} onClick={() => onGo(z.id)} title={`Перенестись: ${z.name}`}>
+              <span>{z.icon}</span>
+              <small>{z.name}</small>
+            </button>
+          ))}
+          <p className="w-map-note">Нажмите на место, чтобы перенестись. 🔵 игроки · 🟡 жители</p>
+        </>
+      )}
+    </div>
+  );
+}

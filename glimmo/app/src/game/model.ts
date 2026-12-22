@@ -198,7 +198,7 @@ export function nameOk(name: string): boolean {
 // ---------- Гены → внешность ----------
 
 export type Traits = {
-  body: number; // 0..3
+  body: number; // 0..3, группа редкости (вид — см. species.ts)
   hue: number;
   hue2: number;
   pattern: number; // 0..3
@@ -210,11 +210,10 @@ export type Traits = {
   wobble: number; // индивидуальная скорость «дыхания»
 };
 
-export const BODY_NAMES = ["Капля", "Облачко", "Бобик", "Звёздочка"];
-export const PATTERN_NAMES = ["Гладкий", "Пятна", "Полоски", "Животик"];
-export const EYE_NAMES = ["Круглые", "Сонные", "Звёзды", "Циклоп"];
-export const HORN_NAMES = ["Нет", "Ушки", "Антенна", "Рожки"];
-export const TAIL_NAMES = ["Нет", "Огонёк", "Хвостик"];
+export const PATTERN_NAMES = ["Однотонный", "Пятна", "Полоски", "Омбре"];
+export const EYE_NAMES = ["Ясные", "Сонные", "Звёздные", "Разноцветные"];
+export const HORN_NAMES = ["Нет", "Хохолок", "Светлячки", "Рожки"];
+export const TAIL_NAMES = ["Обычный", "С огоньком", "Пышный"];
 
 export function traits(dna: number[]): Traits {
   return {

@@ -1,7 +1,9 @@
 // 3D-сцена одного питомца: дом, коллекция и окно «Рассмотреть».
 // Питомца можно крутить пальцем или мышью, в окне просмотра ещё и приближать.
 import * as THREE from "three";
-import { buildPet3D, Pet3D } from "./pet3d";
+import { autoQuality, buildPet3D, Pet3D } from "./pet3d";
+import { Islet, makeIslet } from "./diorama";
+import { envFor, studioLights } from "./studio";
 import { Outfit } from "./extras";
 
 export type StagePet = { dna: number[]; stage: number; form: number; outfit?: Outfit };
@@ -26,7 +28,7 @@ export class PetStage3D {
   private raf = 0;
   private t0 = performance.now();
   private yaw = 0;
-  private pitch = 0.18;
+  private pitch = 0.2;
   private dist = 5.4;
   private lastTouch = 0;
   private react: { kind: Reaction; t0: number } | null = null;
@@ -37,15 +39,19 @@ export class PetStage3D {
   private pointers = new Map<number, { x: number; y: number }>();
   private down: { x: number; y: number; t: number; moved: boolean } | null = null;
   private pinch = 0;
-  private disposables: { dispose: () => void }[] = [];
+  private islet: Islet;
+  private last = 0;
   private focusY = 0.85;
+  private petScale = 1;
+  private ratio = Math.min(devicePixelRatio || 1, 2);
+  private fps = { n: 0, t: 0 };
 
   constructor(private host: HTMLElement, pet: StagePet, private opts: StageOpts = {}) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(this.ratio);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMapping = THREE.NeutralToneMapping;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.setClearColor(0x000000, 0);
     const el = this.renderer.domElement;
@@ -53,41 +59,11 @@ export class PetStage3D {
     host.appendChild(el);
 
     const s = this.scene;
-    s.add(new THREE.HemisphereLight(0xb8a8ff, 0x1a1030, 1.1));
-    const sun = new THREE.DirectionalLight(0xffffff, 1.7);
-    sun.position.set(2.5, 6, 4);
-    sun.castShadow = true;
-    sun.shadow.mapSize.set(512, 512);
-    sun.shadow.camera.left = -2;
-    sun.shadow.camera.right = 2;
-    sun.shadow.camera.top = 3;
-    sun.shadow.camera.bottom = -1;
-    s.add(sun);
-    const rimA = new THREE.PointLight(0x5ef2ff, 14, 9);
-    rimA.position.set(-2.6, 2.2, -1.6);
-    const rimB = new THREE.PointLight(0xff6ad5, 14, 9);
-    rimB.position.set(2.6, 2.2, -1.6);
-    s.add(rimA, rimB);
-    const fill = new THREE.DirectionalLight(0xfff2f8, 0.7);
-    fill.position.set(0, 1.5, 6);
-    s.add(fill);
-
-    // светящийся постамент и мягкая тень
-    const disc = new THREE.Mesh(new THREE.CylinderGeometry(1.25, 1.4, 0.16, 64), new THREE.MeshStandardMaterial({ color: 0x241a58, roughness: 0.4, metalness: 0.4 }));
-    disc.position.y = -0.08;
-    disc.receiveShadow = true;
-    const glow = new THREE.Mesh(new THREE.TorusGeometry(1.32, 0.03, 8, 80), new THREE.MeshBasicMaterial({ color: 0x5ef2ff }));
-    glow.rotation.x = Math.PI / 2;
-    glow.position.y = -0.01;
-    glow.name = "glow";
-    const shadow = new THREE.Mesh(new THREE.CircleGeometry(1.2, 48), new THREE.ShadowMaterial({ opacity: 0.35 }));
-    shadow.rotation.x = -Math.PI / 2;
-    shadow.position.y = 0.005;
-    shadow.receiveShadow = true;
-    for (const m of [disc, glow, shadow]) {
-      this.disposables.push(m.geometry, m.material as THREE.Material);
-      this.turn.add(m);
-    }
+    s.environment = envFor(this.renderer);
+    s.environmentIntensity = 0.65;
+    studioLights(s, 1024);
+    this.islet = makeIslet({ r: 1.72, blades: 2600 });
+    this.turn.add(this.islet.root);
     s.add(this.turn);
     this.setPet(pet);
 
@@ -113,13 +89,11 @@ export class PetStage3D {
       this.turn.remove(this.pet.root);
       this.pet.dispose();
     }
-    this.pet = buildPet3D(p.dna, p.stage, p.form, p.outfit ?? {});
-    this.pet.root.traverse((o) => {
-      if ((o as THREE.Mesh).isMesh) o.castShadow = true;
-    });
+    this.pet = buildPet3D(p.dna, p.stage, p.form, p.outfit ?? {}, autoQuality());
+    this.petScale = this.pet.root.scale.y;
     this.turn.add(this.pet.root);
     // камера смотрит в центр питомца: малыши ниже, взрослые выше
-    this.focusY = 0.8 * this.pet.root.scale.y + 0.05;
+    this.focusY = this.pet.height * 0.5 - 0.02;
   }
 
   setSleepy(v: boolean) {
@@ -137,6 +111,10 @@ export class PetStage3D {
   }
   play(kind: Reaction) {
     this.react = { kind, t0: performance.now() };
+    // у самого питомца есть свои движения, сцена добавляет только прыжок и поворот
+    if (kind === "pat") this.pet?.emote("love");
+    if (kind === "play") this.pet?.emote("dance");
+    if (kind === "level") this.pet?.emote("spin");
   }
 
   private onDown = (e: PointerEvent) => {
@@ -201,10 +179,27 @@ export class PetStage3D {
     this.camera.updateProjectionMatrix();
   }
 
+  /** Слабое устройство: снижаем чёткость, чтобы движения остались плавными. */
+  private adapt(now: number) {
+    this.fps.n++;
+    if (now - this.fps.t < 1500) return;
+    const f = (this.fps.n * 1000) / (now - this.fps.t);
+    if (this.fps.t && f < 32 && this.ratio > 0.6) {
+      this.ratio = Math.max(0.6, this.ratio * 0.78);
+      this.renderer.setPixelRatio(this.ratio);
+      this.resize();
+    }
+    this.fps = { n: 0, t: now };
+  }
+
   private loop = () => {
     this.raf = requestAnimationFrame(this.loop);
-    if (!this.visible || document.hidden || !this.pet) return;
+    if (!this.visible || document.hidden || !this.pet) {
+      this.fps = { n: 0, t: 0 };
+      return;
+    }
     const now = performance.now();
+    this.adapt(now);
     const t = (now - this.t0) / 1000;
     const idle = now - this.lastTouch > 2500;
     if (idle && !this.pointers.size) {
@@ -219,65 +214,41 @@ export class PetStage3D {
     this.turn.rotation.y = this.yaw;
 
     const p = this.pet;
-    const slow = this.sleepy ? 0.45 : 1;
-    const ph = t * 2.2 * slow;
-    let y = Math.abs(Math.sin(ph)) * 0.06;
-    let sx = 1 + Math.sin(ph * 2) * 0.015;
-    let sy = 1 - Math.sin(ph * 2) * 0.02;
-    let ry = Math.sin(t * 0.7) * 0.18; // оглядывается по сторонам
-    let rz = 0;
-    let rx = this.sleepy ? 0.12 : 0;
+    let y = 0;
+    let sx = 1;
+    let sy = 1;
+    let ry = 0;
+    let rx = 0;
     if (this.react) {
       const dur = { feed: 650, play: 900, pat: 600, no: 450, level: 1200 }[this.react.kind];
       const k = Math.min(1, (now - this.react.t0) / dur);
       const s = Math.sin(k * Math.PI);
       switch (this.react.kind) {
         case "feed":
-          sy *= 1 - Math.sin(k * Math.PI * 3) * 0.12;
-          sx *= 1 + Math.sin(k * Math.PI * 3) * 0.1;
+          rx = Math.abs(Math.sin(k * Math.PI * 3)) * 0.16;
+          sy = 1 - Math.sin(k * Math.PI * 3) * 0.05;
+          sx = 1 + Math.sin(k * Math.PI * 3) * 0.05;
           break;
         case "play":
-          y += s * 0.9;
-          ry += ease(k) * Math.PI * 2;
-          break;
-        case "pat":
-          rz = Math.sin(k * Math.PI * 2) * 0.12;
-          sy *= 1 - s * 0.08;
+          y = s * 0.5;
           break;
         case "no":
-          ry += Math.sin(k * Math.PI * 4) * 0.4;
+          ry = Math.sin(k * Math.PI * 4) * 0.4;
           break;
         case "level":
-          y += s * 1.2;
-          ry += ease(k) * Math.PI * 4;
-          sx *= 1 + s * 0.15;
-          sy *= 1 + s * 0.15;
+          y = s * 0.7;
+          ry = ease(k) * Math.PI * 4;
           break;
       }
       if (k >= 1) this.react = null;
     }
-    p.body.position.y = y;
-    p.body.scale.set(sx, sy, sx);
-    p.body.rotation.set(rx, ry, rz);
-    // моргание
-    const eyes = p.body.getObjectByName("eyes");
-    if (eyes) {
-      const b = t % 4.2;
-      const s = this.sleepy ? 0.25 : b > 4.05 ? 0.1 : 1;
-      eyes.scale.y = s;
-      eyes.position.y = (eyes.userData.y as number) * (1 - s);
-    }
-    const fl = p.body.getObjectByName("flame");
-    if (fl) fl.scale.set(1, 0.85 + Math.sin(t * 14) * 0.15, 1);
-    const tail = p.body.getObjectByName("tail");
-    if (tail) tail.rotation.z = Math.sin(t * 4) * 0.3;
-    const halo = p.body.getObjectByName("halo");
-    if (halo) halo.rotation.z = t;
-    if (p.shiny) {
-      for (const m of p.mats.slice(0, 2)) m.emissive.setHSL(((p.hue + t * 40) % 360) / 360, 0.8, 0.35);
-    }
-    const glow = this.turn.getObjectByName("glow") as THREE.Mesh | undefined;
-    if (glow) (glow.material as THREE.MeshBasicMaterial).color.setHSL(0.5 + Math.sin(t * 0.6) * 0.15, 1, 0.65);
+    const base = this.petScale;
+    p.root.position.y = y;
+    p.root.rotation.set(rx, ry, 0);
+    p.root.scale.set(base * sx, base * sy, base * sx);
+    p.update({ t, dt: Math.min(0.05, (now - (this.last || now)) / 1000), sleepy: this.sleepy });
+    this.last = now;
+    this.islet.update(t);
 
     // камера: на узком экране отходит дальше, чтобы питомец помещался
     const fit = Math.max(1, 0.95 / this.camera.aspect);
@@ -299,7 +270,7 @@ export class PetStage3D {
     el.removeEventListener("pointerleave", this.onUp);
     el.removeEventListener("wheel", this.onWheel);
     this.pet?.dispose();
-    this.disposables.forEach((d) => d.dispose());
+    this.islet.dispose();
     this.renderer.dispose();
     this.renderer.forceContextLoss();
     el.remove();
