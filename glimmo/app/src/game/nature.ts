@@ -194,7 +194,7 @@ export class Terrain {
           col = mix(sand, col, smoothstep(1.0, 1.9, wP.y + (n1-0.5)*0.7));
           col = mix(col, rock, smoothstep(0.62, 0.92, slope + (n2-0.5)*0.22));
           col *= mix(0.55, 1.0, smoothstep(-0.6, 0.35, wP.y)); // мокрый песок
-          diffuseColor.rgb = pow(col, vec3(1.7));
+          diffuseColor.rgb = pow(max(col, 0.0), vec3(1.7));
           // затенение под деревьями и домами, тени облаков днём
           diffuseColor.rgb *= hn.w*mix(vec3(0.62,0.66,0.82), vec3(1.0), max(cloudShade(wP.xz,uT), uNt));`,
         );
@@ -328,11 +328,11 @@ export function makeSky(sh: Shared) {
       float tw = 0.6+0.4*sin(uTime*(1.0+s*3.0)+s*40.0);
       c += vec3(0.9,0.93,1.0)*step(0.86,s)*exp(-dot(so,so)*mix(260.0,70.0,vh(si+21.0)))*tw*uNight*smoothstep(0.02,0.25,y)*1.6;
       // северное сияние
-      float ax = d.x/(y+0.25), az = d.z/(y+0.25);
-      float band = vfbm(vec2(ax*0.9+uTime*0.015, az*0.35)); float cur = exp(-pow((az+1.7+sin(ax*1.4+uTime*0.06)*0.5+band*0.9)*1.5,2.0));
+      float ay = max(y,0.0)+0.25; float ax = d.x/ay, az = d.z/ay;
+      float band = vfbm(vec2(ax*0.9+uTime*0.015, az*0.35)); float cw = (az+1.7+sin(ax*1.4+uTime*0.06)*0.5+band*0.9)*1.5; float cur = exp(-cw*cw);
       c += (vec3(0.15,0.95,0.7)*cur*0.5 + vec3(0.6,0.3,1.0)*cur*vn(vec2(ax*6.0,uTime*0.1))*0.4)*uNight*smoothstep(0.05,0.35,y)*smoothstep(0.95,0.4,y);
       // облака
-      vec2 cp = d.xz/(y+0.12)*0.85; float cl = vfbm(cp+uTime*0.006); float cd = smoothstep(0.5-uRain*0.4,0.78-uRain*0.3,cl)*smoothstep(0.015,0.2,y);
+      vec2 cp = d.xz/(max(y,0.0)+0.12)*0.85; float cl = vfbm(cp+uTime*0.006); float cd = smoothstep(0.5-uRain*0.4,0.78-uRain*0.3,cl)*smoothstep(0.015,0.2,y);
       float lit = smoothstep(0.45,0.8,vfbm(cp+uSun.xz*0.18+uTime*0.006));
       vec3 cc = mix(mix(hor,vec3(1.0),0.55), mix(mid,uFog,0.4), lit); cc = mix(cc, mix(mid,hor,0.35)*1.05, uNight);
       c = mix(c, cc, cd*mix(0.85,0.5,uNight));
@@ -366,11 +366,11 @@ export function makeWater(sh: Shared, ter: Terrain) {
       vec2 uv = wP.xz/${SIZE.toFixed(1)}+0.5; float gh = (uv.x<0.0||uv.y<0.0||uv.x>1.0||uv.y>1.0) ? -8.0 : texture2D(hTex, uv).x;
       float dep = max(0.0, wP.y-gh);
       float e = 0.12; float h = wv(wP.xz); vec3 n = normalize(vec3(h-wv(wP.xz+vec2(e,0.0)), 0.55, h-wv(wP.xz+vec2(0.0,e))));
-      vec3 V = normalize(cameraPosition-wP); float f = pow(1.0-max(dot(n,V),0.0), 4.0)*0.85+0.08;
+      vec3 V = normalize(cameraPosition-wP); float f = pow(clamp(1.0-dot(n,V),0.0,1.0), 4.0)*0.85+0.08;
       vec3 shallow = vec3(0.16,0.72,0.70); vec3 lightC = uAmb*0.75+uSunC*0.5;
       vec3 c = mix(shallow, deep, smoothstep(0.0,4.5,dep))*lightC;
       vec3 R = reflect(-V,n); vec3 sky = mix(hor, uFog, 0.35)*1.05; c = mix(c, sky, f);
-      c += uSunC*pow(max(dot(R,uSun),0.0),220.0)*2.2;
+      c += uSunC*pow(clamp(dot(R,uSun),0.0,1.0),220.0)*2.2;
       // ночью вода у берега мерцает
       c += vec3(0.1,0.9,0.85)*uNight*pow(vn(wP.xz*1.7+uTime*0.3),5.0)*smoothstep(3.0,0.2,dep)*0.9;
       // круги на воде вокруг питомца
@@ -406,14 +406,14 @@ export function makeGrass(sh: Shared, ter: Terrain, count: number, span: number)
   g.instanceCount = count;
   const m = new THREE.ShaderMaterial({
     side: THREE.DoubleSide,
-    uniforms: { ...sh, hTex: { value: ter.hTex }, zTex: { value: ter.zTex }, uC: { value: new THREE.Vector2() } },
-    vertexShader: `attribute vec4 off; uniform sampler2D hTex, zTex, uSM; uniform mat4 uSMx; uniform float uSMk; uniform vec2 uC; uniform vec3 uMe, uSun; uniform float uTime, uNight; varying vec3 vC; varying float vH, vD, vS, vB;
+    uniforms: { ...sh, hTex: { value: ter.hTex }, zTex: { value: ter.zTex }, uC: { value: new THREE.Vector2() }, uSpan: { value: 1 } },
+    vertexShader: `attribute vec4 off; uniform float uSpan; uniform sampler2D hTex, zTex, uSM; uniform mat4 uSMx; uniform float uSMk; uniform vec2 uC; uniform vec3 uMe, uSun; uniform float uTime, uNight; varying vec3 vC; varying float vH, vD, vS, vB;
     #include <packing>
     float smp(vec3 s){ return step(s.z, unpackRGBAToDepth(texture2D(uSM, s.xy))); }
     ${GLNOISE}
     void main(){
-      float S = ${span.toFixed(1)};
-      vec2 p = uC + mod(off.xy-uC, S) - S*0.5; p = p; // плитка вокруг игрока
+      float S = ${span.toFixed(1)}*uSpan;
+      vec2 p = uC + mod(off.xy*uSpan-uC, S) - S*0.5; p = p; // плитка вокруг игрока
       vec2 uv = (p/${SIZE.toFixed(1)}+0.5)*${((N - 1) / N).toFixed(6)}+${(0.5 / N).toFixed(6)};
       vec4 h = texture2D(hTex, uv); vec4 z = texture2D(zTex, uv);
       float edge = 1.0-smoothstep(S*0.36,S*0.49,length(p-uC));
@@ -434,7 +434,7 @@ export function makeGrass(sh: Shared, ter: Terrain, count: number, span: number)
       vec3 vd = normalize(w-cameraPosition); vB = pow(max(dot(vd, uSun),0.0),3.0); // просвет против солнца
       vH = k; vC = z.rgb*mix(0.82,1.22,fract(off.w*3.7))*h.w*(1.0+gust*0.12*k); vec4 mv = viewMatrix*vec4(w,1.0); vD = -mv.z; gl_Position = projectionMatrix*mv; }`,
     fragmentShader: `uniform vec3 uSun, uSunC, uAmb, uFog; uniform float uFogD, uNight; varying vec3 vC; varying float vH, vD, vS, vB;
-    void main(){ vec3 g = pow(vC, vec3(1.7)); vec3 c = mix(g*0.8, g*1.9+vec3(0.09,0.11,0.02), vH*vH*0.6+vH*0.4);
+    void main(){ vec3 g = pow(max(vC, 0.0), vec3(1.7)); vec3 c = mix(g*0.8, g*1.9+vec3(0.09,0.11,0.02), vH*vH*0.6+vH*0.4);
       vec3 l = uAmb*(0.5+0.2*vH) + uSunC*(0.46+0.24*vH)*max(uSun.y,0.25)*vS; c *= l*1.15; c += g*vec3(1.5,1.6,0.5)*uSunC*vB*vS*vH*0.5;
       c = mix(uFog, c, exp(-vD*vD*uFogD*uFogD)); gl_FragColor = vec4(c,1.0);
       #include <tonemapping_fragment>
@@ -443,7 +443,7 @@ export function makeGrass(sh: Shared, ter: Terrain, count: number, span: number)
   });
   const mesh = new THREE.Mesh(g, m);
   mesh.frustumCulled = false;
-  return { mesh, center: m.uniforms.uC.value as THREE.Vector2 };
+  return { mesh, u: m.uniforms, center: m.uniforms.uC.value as THREE.Vector2 };
 }
 
 /* ---------- деревья ---------- */
@@ -715,7 +715,7 @@ export function makeMotes(sh: Shared, count: number, span: number, kind: "fly" |
     void main(){ float S=${span.toFixed(1)}; vec3 p = position;
       ${kind === "fly" ? "p.x += sin(uTime*0.5+sd*40.0)*1.6; p.z += cos(uTime*0.43+sd*70.0)*1.6; p.y = 0.4+mod(p.y+sin(uTime*0.6+sd*30.0)*0.6,5.0);" : "p.y = 6.5-mod(uTime*(0.45+sd*0.4)+p.y,7.0); p.x += uTime*0.6+sin(uTime*1.3+sd*50.0)*0.6; p.z += uTime*0.25+cos(uTime+sd*20.0)*0.5;"}
       p.xz = uC.xz + mod(p.xz-uC.xz, S)-S*0.5; p.y += uC.y; vec4 mv = viewMatrix*vec4(p,1.0); gl_Position = projectionMatrix*mv;
-      vA = ${kind === "fly" ? "(0.35+0.65*pow(0.5+0.5*sin(uTime*(1.2+sd*1.5)+sd*60.0),2.0))" : "0.95"}*uK*smoothstep(S*0.5,S*0.32,length(p.xz-uC.xz)); vS = sd;
+      vA = ${kind === "fly" ? "(0.35+0.65*pow(0.5+0.5*sin(uTime*(1.2+sd*1.5)+sd*60.0),2.0))" : "0.95"}*uK*(1.0-smoothstep(S*0.32,S*0.5,length(p.xz-uC.xz))); vS = sd;
       gl_PointSize = uPx*${kind === "fly" ? "(70.0+sd*70.0)" : "(80.0+sd*50.0)"}/max(1.0,-mv.z); }`,
     fragmentShader: `uniform float uTime; uniform vec3 uSunC, uAmb; varying float vA, vS; void main(){ vec2 q = gl_PointCoord-0.5; float d = length(q);
       ${kind === "fly" ? "vec3 c = mix(vec3(1.0,0.9,0.4),vec3(0.4,1.0,0.8),step(0.6,vS)); float a = exp(-d*d*42.0)+0.0; gl_FragColor = vec4(c*(1.0+exp(-d*d*300.0)*2.0), a*vA);" : "float a = uTime*(1.0+vS*2.0)+vS*30.0; q = mat2(cos(a),-sin(a),sin(a),cos(a))*q; q.x *= 1.6+0.9*sin(uTime*2.0+vS*20.0); float k = 1.0-smoothstep(0.34,0.4,length(q)); if(k*vA<0.05) discard; gl_FragColor = vec4(mix(vec3(1.0,0.62,0.78),vec3(1.0,0.85,0.92),vS)*(uAmb*0.6+uSunC*0.35), k*vA);"}

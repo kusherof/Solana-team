@@ -4,7 +4,7 @@ import * as THREE from "three";
 import { autoQuality, buildPet3D, Pet3D } from "./pet3d";
 import { Islet, makeIslet } from "./diorama";
 import { breath, envFor, resizeShadow, studioLights, warmUp } from "./studio";
-import { Governor } from "./perf";
+import { Governor, Pace, fitRatio, resting } from "./perf";
 import { Outfit } from "./extras";
 
 export type StagePet = { dna: number[]; stage: number; form: number; outfit?: Outfit };
@@ -53,6 +53,9 @@ export class PetStage3D {
   private focusY = 0.85;
   private petScale = 1;
   private gov = new Governor((l) => this.ease(l));
+  private pace = new Pace();
+  private under = false;
+  private underAt = 0;
   private key!: THREE.DirectionalLight;
 
   constructor(private host: HTMLElement, pet: StagePet, private opts: StageOpts = {}) {
@@ -221,7 +224,7 @@ export class PetStage3D {
   }
 
   private ratio() {
-    return Math.min(devicePixelRatio || 1, 2) * [1, 0.85, 0.72, 0.6, 0.5][this.gov.level];
+    return fitRatio(this.host.clientWidth, this.host.clientHeight, 2, 1.6) * [1, 0.95, 0.85, 0.75, 0.65][this.gov.level];
   }
   /** Слабое устройство: снижаем чёткость и густоту меха, чтобы движения остались плавными. */
   private ease(l: number) {
@@ -229,6 +232,17 @@ export class PetStage3D {
     this.resize();
     this.pet?.fluff(l < 2 ? 1 : l < 4 ? 0.5 : 0.25);
     if (l > 1 && this.key.shadow.mapSize.x > 1024) resizeShadow(this.key, 1024);
+  }
+
+  /** Поверх сцены открыто окно: под ним рисовать незачем. */
+  private covered(now: number) {
+    if (now - this.underAt > 250) {
+      this.underAt = now;
+      const all = document.querySelectorAll(".modal-back");
+      const top = all[all.length - 1];
+      this.under = this.frames > 2 && !!top && !top.contains(this.host);
+    }
+    return this.under;
   }
 
   /** Питомец следит глазами за мышкой рядом со сценой. */
@@ -251,22 +265,27 @@ export class PetStage3D {
 
   private loop = () => {
     this.raf = requestAnimationFrame(this.loop);
-    if (!this.visible || document.hidden || !this.pet) {
+    const now = performance.now();
+    if (!this.visible || document.hidden || !this.pet || this.covered(now)) {
       this.gov.rest();
       this.last = 0;
       return;
     }
-    const now = performance.now();
-    if (this.last) this.gov.frame((now - this.last) / 1000);
+    // питомец просто дышит и смотрит по сторонам: 30 кадров достаточно, на касания отвечаем полной скоростью
+    const calm = !this.react && !this.pointers.size && resting(now, 4000);
+    if (!this.pace.tick(now, calm ? 30 : this.gov.fps)) return;
+    if (calm) this.gov.rest();
+    else if (this.last) this.gov.frame((now - this.last) / 1000, this.pace.hz);
+    const beat = this.last ? Math.min(3, ((now - this.last) / 1000) * 60) : 1;
     const t = (now - this.t0) / 1000;
     const idle = now - this.lastTouch > 2500;
     if (idle && !this.pointers.size) {
-      if (this.opts.autoRotate) this.yaw += 0.006;
+      if (this.opts.autoRotate) this.yaw += 0.006 * beat;
       else {
         // плавно поворачивается обратно лицом к зрителю
         const full = Math.PI * 2;
         const near = Math.round(this.yaw / full) * full;
-        this.yaw += (near - this.yaw) * 0.04;
+        this.yaw += (near - this.yaw) * (1 - Math.pow(0.96, beat));
       }
     }
     this.turn.rotation.y = this.yaw;

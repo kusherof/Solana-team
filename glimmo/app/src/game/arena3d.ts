@@ -4,7 +4,7 @@ import * as THREE from "three";
 import { autoQuality, buildPet3D, Pet3D } from "./pet3d";
 import { Islet, makeIslet } from "./diorama";
 import { daylight, makeShared, makeSky } from "./nature";
-import { Governor } from "./perf";
+import { Governor, Pace, fitRatio, resting } from "./perf";
 import { envFor, resizeShadow, studioLights, warmUp } from "./studio";
 import { Outfit } from "./extras";
 import { ELEMENTS, Element, Hit, Move, RoundResult } from "./battle";
@@ -40,6 +40,7 @@ export class Arena3D {
   private last = 0;
   private dead = false;
   private gov = new Governor((l) => this.ease(l));
+  private pace = new Pace();
   private key!: THREE.DirectionalLight;
   /** Один свет на все стихийные шары. Он есть в сцене всегда: новый источник заставил бы пересобрать все материалы прямо в бою. */
   private spell = new THREE.PointLight(0xffffff, 0, 5);
@@ -138,7 +139,7 @@ export class Arena3D {
   private trailMat = (color: number) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.7 });
   private bitMat = (color: number) => new THREE.MeshBasicMaterial({ color, transparent: true });
   private ratio() {
-    return Math.min(devicePixelRatio || 1, 2) * [1, 0.8, 0.68, 0.56, 0.48][this.gov.level];
+    return fitRatio(this.host.clientWidth, this.host.clientHeight, 2, 2) * [1, 0.9, 0.8, 0.7, 0.6][this.gov.level];
   }
   /** Устройство не успевает: упрощаем тени, мех и чёткость, чтобы бой шёл плавно. */
   private ease(l: number) {
@@ -239,6 +240,9 @@ export class Arena3D {
   private loop = () => {
     this.raf = requestAnimationFrame(this.loop);
     const now = performance.now();
+    // между ударами, когда игрок отошёл, арене хватает 30 кадров
+    const calm = !this.tweens.length && resting(now);
+    if (!this.pace.tick(now, calm ? 30 : this.gov.fps)) return;
     const t = (now - this.t0) / 1000;
     // твины
     this.tweens = this.tweens.filter((tw) => {
@@ -247,12 +251,13 @@ export class Arena3D {
       if (k >= 1) tw.done?.();
       return k < 1;
     });
-    this.aim(t);
+    this.aim(t, Math.min(3, ((now - (this.last || now)) / 1000) * 60));
     // питомцы живут своими движениями, победители прыгают
     const raw = (now - (this.last || now)) / 1000;
-    if (raw > 3) this.gov.rest();
-    else if (raw) this.gov.frame(raw);
+    if (raw > 3 || calm) this.gov.rest();
+    else if (raw) this.gov.frame(raw, this.pace.hz);
     const dt = Math.min(0.05, raw);
+    const beat = dt * 60; // скорость мелочей не зависит от частоты кадров
     this.last = now;
     this.units.forEach((u, i) => {
       if (u.ko) return;
@@ -269,11 +274,11 @@ export class Arena3D {
       (this.marker.material as THREE.MeshBasicMaterial).opacity = 0.55 + Math.sin(t * 6) * 0.35;
     }
     this.scene.traverse((o) => {
-      if (o.name === "orb") o.position.y += Math.sin(t * 2 + o.userData.phase) * 0.004;
+      if (o.name === "orb") o.position.y += Math.sin(t * 2 + o.userData.phase) * 0.004 * beat;
     });
     const sp = this.sparks.geometry.getAttribute("position") as THREE.BufferAttribute;
     for (let i = 0; i < sp.count; i++) {
-      let y = sp.getY(i) + 0.006;
+      let y = sp.getY(i) + 0.006 * beat;
       if (y > 5) y = 0.2;
       sp.setY(i, y);
     }
@@ -282,12 +287,12 @@ export class Arena3D {
   };
 
   /** Камера: медленный облёт, на узком экране отходит дальше. */
-  private aim(t: number) {
+  private aim(t: number, beat = 1) {
     const aspect = this.camera.aspect;
     const dist = (this.team ? 9 : 8.2) * Math.max(1, (this.team ? 1.35 : 1.2) / aspect);
     const ang = Math.sin(t * 0.18) * 0.32;
     const sh = this.shake > 0 ? (Math.random() - 0.5) * this.shake : 0;
-    this.shake = Math.max(0, this.shake - 0.02);
+    this.shake = Math.max(0, this.shake - 0.02 * beat);
     this.camera.position.set(Math.sin(ang) * dist + sh, 3.1 + dist * 0.14 + sh * 0.5, Math.cos(ang) * dist);
     this.camera.lookAt(0, this.team ? 0.7 : 0.95, 0);
   }
