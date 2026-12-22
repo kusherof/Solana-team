@@ -451,7 +451,7 @@ export function TokensCard({ compact }: { compact?: boolean }) {
         <div className="token">
           <span className="token-ico">🍖</span>
           <b>FOOD</b>
-          <small>свой токен игры (SPL Token-2022)</small>
+          <small>свой токен игры (SPL Token)</small>
           <ul>
             <li>берётся бесплатно в кормушке раз в несколько минут</li>
             <li>кормление: 1 FOOD = сытость и опыт</li>

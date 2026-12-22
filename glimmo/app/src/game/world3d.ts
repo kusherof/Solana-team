@@ -10,6 +10,7 @@ import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { Emote, Pet3D, buildPet3D } from "./pet3d";
 import { Outfit } from "./extras";
 import { Governor, Pace, fitRatio, resting } from "./perf";
+import { Settings, onSettings, settings } from "./settings";
 import { envFor, resizeShadow, warmUp } from "./studio";
 import { IslandLife, LifeEvents, Weather } from "./life";
 import {
@@ -52,10 +53,7 @@ type Unit = {
   lastYaw: number; lastY: number; vy: number; wet: number; look: [number, number] | null; lookAt: number;
   step: number;
 };
-export type Quality = "auto" | "high" | "low";
 /** hover — камера сама идёт за курсором; drag — только с зажатой кнопкой */
-export type MouseLook = "hover" | "drag";
-export type Controls = { quality: Quality; sens: number; invert: boolean; mouse: MouseLook };
 
 /** Лучи солнца сквозь листву, лёгкая виньетка и цвет кадра. */
 const GRADE = {
@@ -144,7 +142,8 @@ export class World3D {
   private dip = 0;
   private idle = 0;
   private pads = { a: false, x: false };
-  private ctl: Controls = { quality: "auto", sens: 1, invert: false, mouse: "hover" };
+  private ctl: Settings = settings();
+  private unset = onSettings((s) => this.setControls(s));
   private puffs!: THREE.InstancedMesh;
   private puffList: { x: number; y: number; z: number; vx: number; vy: number; vz: number; t: number; life: number; s: number }[] = [];
   private puffI = 0;
@@ -170,7 +169,7 @@ export class World3D {
   private chestLid: THREE.Object3D | null = null;
   private chestOpen = false;
   private gov = new Governor((l) => this.ease(l));
-  private level = this.gov.level;
+  private level = this.gov.look;
   private pace = new Pace();
   private frameN = 0;
   private dead = false;
@@ -302,12 +301,14 @@ export class World3D {
   /** Ступени упрощения: сначала незаметное (трава вдали, сглаживание), потом лучи и свечение, в конце чёткость. */
   private ease(l: number) {
     this.level = l;
-    if (this.bloom) this.bloom.enabled = l < 3;
+    if (this.bloom) this.bloom.enabled = l < 3 && this.ctl.glow;
     if (this.grade) this.grade.enabled = l < 4;
     const g = this.grass.mesh.geometry as THREE.InstancedBufferGeometry;
     // травы меньше, но рядом с питомцем она такая же густая: сжимается только круг, где она растёт
     const k = [1, 0.84, 0.72, 0.6, 0.48][l];
-    g.instanceCount = Math.round(g.getAttribute("off").count * k * k);
+    g.instanceCount = Math.round(g.getAttribute("off").count * k * k * this.ctl.grass);
+    this.grass.mesh.visible = this.ctl.grass > 0;
+    this.sun.castShadow = this.ctl.shadows;
     this.grass.u.uSpan.value = k;
     resizeShadow(this.sun, l < 2 ? (this.mobile ? 1536 : 2048) : 1024);
     this.renderer.shadowMap.autoUpdate = false;
@@ -321,13 +322,13 @@ export class World3D {
   private get R() {
     return this.mobile ? 18 : 25;
   }
-  /** Настройки игрока: чувствительность камеры и качество картинки. */
-  setControls(c: Controls) {
-    const q = c.quality !== this.ctl.quality;
+  /** Игрок поменял настройки: управление действует сразу, картинка перестраивается, только если нужно. */
+  private setControls(c: Settings) {
+    const o = this.ctl;
     this.ctl = c;
-    if (!q) return;
+    if (this.dead || (o.quality === c.quality && o.shadows === c.shadows && o.glow === c.glow && o.grass === c.grass)) return;
     this.gov.rest();
-    this.ease(c.quality === "low" ? 3 : c.quality === "high" ? 0 : this.gov.level);
+    this.ease(this.gov.look);
   }
   private groundAo() {
     const seen = new Set<object>();
@@ -1374,17 +1375,16 @@ export class World3D {
       this.last = now;
       return;
     }
-    const auto = this.ctl.quality === "auto";
     // игрок отошёл, открыл меню или другое окно: мир живёт дальше, но рисуется реже
     const calm = !this.goal && (this.paused || (!this.keys.size && !this.joy.x && !this.joy.y && resting(now)));
-    if (!this.pace.tick(now, calm ? 30 : auto ? this.gov.fps : 60)) return;
+    if (!this.pace.tick(now, calm ? 30 : this.gov.cap)) return;
     const raw = (now - (this.last || now)) / 1000;
     this.last = now;
     this.step(Math.min(0.05, raw));
     this.render();
     // если устройство не тянет, упрощаем картинку, а не плавность
     if (raw > 3 || calm) this.gov.rest();
-    else if (raw && auto) this.gov.frame(raw, this.pace.hz);
+    else if (raw) this.gov.frame(raw, this.pace.hz);
   };
   render() {
     // карта теней обновляется через кадр; когда кадров мало, то каждый
@@ -1719,7 +1719,7 @@ export class World3D {
     this.sun.target.position.copy(c);
     this.sun.position.copy(c).addScaledVector(d.dir, 60);
     const sm = this.sun.shadow.map;
-    this.sh.uSMk.value = sm ? 1 : 0;
+    this.sh.uSMk.value = sm && this.sun.castShadow ? 1 : 0;
     if (sm) (this.sh.uSM.value = sm.texture), this.sh.uSMx.value.copy(this.sun.shadow.matrix);
     if (this.grade?.enabled) {
       const s = new THREE.Vector3().copy(this.camera.position).addScaledVector(d.dir, 100).project(this.camera);
@@ -1898,6 +1898,7 @@ export class World3D {
     });
     this.puffs.dispose();
     this.grade?.dispose();
+    this.unset();
     this.composer?.dispose();
     this.bloom?.dispose();
     this.renderer.dispose();

@@ -1,11 +1,12 @@
 // Маленький синтезатор звуков на WebAudio — без файлов.
+import { settings } from "./settings";
+
 let ctx: AudioContext | null = null;
-let enabled = true;
-export const setSound = (v: boolean) => (enabled = v);
-export const soundOn = () => enabled;
 
 function tone(freq: number, dur: number, type: OscillatorType = "sine", when = 0, vol = 0.12) {
-  if (!enabled) return;
+  const { sound, volume } = settings();
+  vol *= volume;
+  if (!sound || vol < 0.001) return;
   try {
     ctx = ctx || new AudioContext();
     const t = ctx.currentTime + when;
@@ -24,10 +25,10 @@ function tone(freq: number, dur: number, type: OscillatorType = "sine", when = 0
   }
 }
 
-/** Лёгкая вибрация на телефоне (если звук включён и устройство умеет). */
+/** Лёгкая вибрация на телефоне (если она включена и устройство умеет). */
 const buzz = (p: number | number[]) => {
   try {
-    if (enabled && typeof navigator !== "undefined" && "vibrate" in navigator) navigator.vibrate(p);
+    if (settings().buzz && typeof navigator !== "undefined" && "vibrate" in navigator) navigator.vibrate(p);
   } catch {
     /* пусто */
   }

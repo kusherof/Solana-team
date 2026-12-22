@@ -5,6 +5,7 @@ import { autoQuality, buildPet3D, Pet3D } from "./pet3d";
 import { Islet, makeIslet } from "./diorama";
 import { daylight, makeShared, makeSky } from "./nature";
 import { Governor, Pace, fitRatio, resting } from "./perf";
+import { onSettings, settings } from "./settings";
 import { envFor, resizeShadow, studioLights, warmUp } from "./studio";
 import { Outfit } from "./extras";
 import { ELEMENTS, Element, Hit, Move, RoundResult } from "./battle";
@@ -41,6 +42,7 @@ export class Arena3D {
   private dead = false;
   private gov = new Governor((l) => this.ease(l));
   private pace = new Pace();
+  private unset = onSettings(() => this.dead || this.ease(this.gov.look));
   private key!: THREE.DirectionalLight;
   /** Один свет на все стихийные шары. Он есть в сцене всегда: новый источник заставил бы пересобрать все материалы прямо в бою. */
   private spell = new THREE.PointLight(0xffffff, 0, 5);
@@ -129,7 +131,7 @@ export class Arena3D {
       this.track(o);
       s.add(o);
     }
-    this.ease(this.gov.level);
+    this.ease(this.gov.look);
     this.aim(0);
     void warmUp(this.renderer, s, this.camera).then(() => {
       if (!this.dead) this.loop();
@@ -139,10 +141,11 @@ export class Arena3D {
   private trailMat = (color: number) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.7 });
   private bitMat = (color: number) => new THREE.MeshBasicMaterial({ color, transparent: true });
   private ratio() {
-    return fitRatio(this.host.clientWidth, this.host.clientHeight, 2, 2) * [1, 0.9, 0.8, 0.7, 0.6][this.gov.level];
+    return fitRatio(this.host.clientWidth, this.host.clientHeight, 2, 2) * [1, 0.9, 0.8, 0.7, 0.6][this.gov.look];
   }
   /** Устройство не успевает: упрощаем тени, мех и чёткость, чтобы бой шёл плавно. */
   private ease(l: number) {
+    this.key.castShadow = settings().shadows;
     this.renderer.setPixelRatio(this.ratio());
     this.resize();
     this.units.forEach((u) => u.pet.fluff(l < 1 ? 1 : l < 3 ? 0.5 : 0.25));
@@ -242,7 +245,7 @@ export class Arena3D {
     const now = performance.now();
     // между ударами, когда игрок отошёл, арене хватает 30 кадров
     const calm = !this.tweens.length && resting(now);
-    if (!this.pace.tick(now, calm ? 30 : this.gov.fps)) return;
+    if (!this.pace.tick(now, calm ? 30 : this.gov.cap)) return;
     const t = (now - this.t0) / 1000;
     // твины
     this.tweens = this.tweens.filter((tw) => {
@@ -445,7 +448,7 @@ export class Arena3D {
       const big = mine.some((h) => h.kind === "special" || h.crit);
       this.flash(u);
       this.knock(u, mine[0].from, big ? 1.4 : 0.8);
-      this.shake = Math.max(this.shake, big ? 0.35 : 0.15);
+      if (settings().shake) this.shake = Math.max(this.shake, big ? 0.35 : 0.15);
       mine.forEach((h, j) =>
         setTimeout(() => this.say(u, `${h.crit ? "КРИТ " : ""}−${h.dmg}`, h.kind === "special" ? "fx-special" : h.kind === "counter" ? "fx-counter" : h.crit ? "fx-crit" : "fx-dmg"), j * 180),
       );
@@ -514,6 +517,7 @@ export class Arena3D {
 
   dispose() {
     this.dead = true;
+    this.unset();
     for (const g of [this.ballGeo, this.trailGeo, this.bitGeo]) g.dispose();
     cancelAnimationFrame(this.raf);
     this.ro.disconnect();

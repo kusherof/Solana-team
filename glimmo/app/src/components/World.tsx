@@ -8,13 +8,15 @@ import { Pet, Params, TxResult, now, stageOf } from "../game/model";
 import { basePet } from "../game/demo";
 import { BOTS, Friend, Msg, SocialApi, botPets, botReply, shortAddr, textOk } from "../game/social";
 import { Extras, Outfit, SHARD_CAP, WorldAct, skyChestReady } from "../game/extras";
-import { Avatar, Controls, MouseLook, Near, Quality, RELICS, World3D } from "../game/world3d";
+import { Avatar, Near, RELICS, World3D } from "../game/world3d";
 import { ZONES, ZoneId, terrainPicture } from "../game/nature";
 import { Channel, MAX_CHAT, NetState, Profile, WorldNet, cleanText, tidy } from "../game/net";
 import type { Emote } from "../game/pet3d";
 import { SPECIES, lookOf } from "../game/species";
 import { FISH, Fish } from "../game/life";
 import { sfx } from "../game/sound";
+import { setSettings, showSettings, useSettings, useSettingsOpen } from "../game/settings";
+import { SettingsButton } from "./Settings";
 import { Identity, freshIdentity, makeProof, myIdentity, saveIdentity } from "../game/identity";
 import { Block, SECRET_WARN, isBait, isBlocked, looksSecret, readBlocks, writeBlocks } from "../game/safety";
 import { useWallet } from "@solana/wallet-adapter-react";
@@ -37,8 +39,6 @@ type Props = {
   onView: (pet: Pet) => void;
 };
 type Line = { id: number; from: string; who: string; text: string; ch: Channel | "sys"; mine?: boolean; bot?: boolean; ok?: boolean; /** предупреждение о мошенниках в этой вкладке */ warn?: Channel };
-/** Кто может писать личные сообщения: все, только с подтверждённым кошельком или никто. */
-type PmFrom = "all" | "ok" | "none";
 type Tab = "world" | "near" | "pm";
 type Card = { id: string; bot: boolean; p: Profile; seed?: number };
 
@@ -53,20 +53,6 @@ const EMOTES: [Emote, string, string][] = [
 const HOMES: ZoneId[] = ["plaza", "forest", "sakura", "lake", "beach", "crystal"];
 const NEAR = 16;
 const WARN_BAIT = "⚠️ Осторожно: секретную фразу и ключи не спрашивает никто, даже мы. Не вводите их нигде и не подписывайте то, что просят в чате.";
-/** Настройки управления хранятся в браузере. */
-function readControls(): Controls {
-  try {
-    const v = JSON.parse(read("glimmo-controls") || "{}");
-    return {
-      quality: v.quality === "high" || v.quality === "low" ? v.quality : "auto",
-      sens: typeof v.sens === "number" ? Math.min(2, Math.max(0.4, v.sens)) : 1,
-      invert: v.invert === true,
-      mouse: v.mouse === "drag" ? "drag" : "hover",
-    };
-  } catch {
-    return { quality: "auto", sens: 1, invert: false, mouse: "hover" };
-  }
-}
 const read = (k: string) => {
   try {
     return localStorage.getItem(k);
@@ -107,7 +93,7 @@ export default function World(props: Props) {
   const own = useMemo(() => pets.filter((p) => p.hatched), [pets]);
   const [pick, setPick] = useState<string>(() => (own.find((p) => p.key === selected) ?? own[0])?.key ?? "guest");
   const [player, setPlayer] = useState(() => read("glimmo-world-name") ?? "");
-  const [online, setOnline] = useState(() => read("glimmo-world-online") !== "0");
+  const { online } = useSettings();
   const [inside, setInside] = useState(false);
   useEffect(() => {
     // имя из раздела «Друзья», если игрок уже представился
@@ -200,7 +186,7 @@ export default function World(props: Props) {
           <input id="gate-name" value={player} maxLength={20} placeholder={me.name} onChange={(e) => setPlayer(e.target.value)} />
         </div>
         <label className="gate-online">
-          <input type="checkbox" checked={online} onChange={(e) => setOnline(e.target.checked)} />
+          <input type="checkbox" checked={online} onChange={(e) => setSettings({ online: e.target.checked })} />
           <span>
             <b>Играть вместе с другими</b>
             <small className="muted">
@@ -237,7 +223,6 @@ export default function World(props: Props) {
           onClick={() => {
             sfx.click();
             write("glimmo-world-name", player.trim());
-            write("glimmo-world-online", online ? "1" : "0");
             write("glimmo-world-addr", showAddr ? "1" : "0");
             setInside(true);
           }}
@@ -251,7 +236,7 @@ export default function World(props: Props) {
 
 let lineId = 1;
 
-function Island({ me, who, online, ex, mode, api, busy, act, onEvent, onTalk, onExit, onTeam, onView, onLeave, pets, params, outfits }: Props & { me: Profile; who: Identity | null; online: boolean; onLeave: () => void }) {
+function Island({ me, who, online: wish, ex, mode, api, busy, act, onEvent, onTalk, onExit, onTeam, onView, onLeave, pets, params, outfits }: Props & { me: Profile; who: Identity | null; online: boolean; onLeave: () => void }) {
   const host = useRef<HTMLDivElement>(null);
   const world = useRef<World3D | null>(null);
   const net = useRef<WorldNet | null>(null);
@@ -273,13 +258,12 @@ function Island({ me, who, online, ex, mode, api, busy, act, onEvent, onTalk, on
   const [mapOpen, setMapOpen] = useState(false);
   const [emo, setEmo] = useState(false);
   const [help, setHelp] = useState(() => !read("glimmo-world-help"));
-  const [ctl, setCtl] = useState<Controls>(readControls);
-  useEffect(() => {
-    write("glimmo-controls", JSON.stringify(ctl));
-    world.current?.setControls(ctl);
-  }, [ctl]);
-  // пока открыта справка, питомец и камера стоят на месте
-  useEffect(() => world.current?.setPaused(help && ready), [help, ready]);
+  const ctl = useSettings();
+  // выбор «с другими игроками» действует со следующего входа
+  const [online] = useState(wish);
+  const setOpen = useSettingsOpen();
+  // пока открыта справка или настройки, питомец и камера стоят на месте
+  useEffect(() => world.current?.setPaused((help || setOpen) && ready), [help, setOpen, ready]);
   const [gain, setGain] = useState<{ text: string; key: number } | null>(null);
   const [rod, setRod] = useState<"wait" | "bite" | null>(null);
   const [run, setRun] = useState<{ t: number; at: number; of: number } | null>(null);
@@ -302,8 +286,13 @@ function Island({ me, who, online, ex, mode, api, busy, act, onEvent, onTalk, on
   const blocked = useRef(blocks);
   blocked.current = blocks;
   useEffect(() => writeBlocks(blocks), [blocks]);
-  const [pmFrom, setPmFrom] = useState<PmFrom>(() => (["all", "ok", "none"].includes(read("glimmo-pm-from") ?? "") ? (read("glimmo-pm-from") as PmFrom) : "all"));
-  useEffect(() => write("glimmo-pm-from", pmFrom), [pmFrom]);
+  const { pmFrom } = ctl;
+  // в окне настроек кого-то разблокировали
+  useEffect(() => {
+    const f = () => setBlocks(readBlocks());
+    window.addEventListener("glimmo-blocks", f);
+    return () => window.removeEventListener("glimmo-blocks", f);
+  }, []);
   const talkN = useRef(Math.floor(Math.random() * 8));
   const cb = useRef({ onEvent, onExit, onTalk, ex, people, card, chatOpen, tab, pm, pmFrom });
   cb.current = { onEvent, onExit, onTalk, ex, people, card, chatOpen, tab, pm, pmFrom };
@@ -400,7 +389,6 @@ function Island({ me, who, online, ex, mode, api, busy, act, onEvent, onTalk, on
         { mobile: touch, relicsFound: found, chestOpen: !skyChestReady(cb.current.ex), day: (Date.now() / 720000) % 1 },
       );
       world.current = w;
-      w.setControls(readControls());
       for (const r of residents) w.addNpc(r.id, { ...r.prof, name: r.bot.name }, r.zone);
       if (import.meta.env.DEV) (window as any).__world = w;
       const mate = pets.filter((p) => p.hatched && p.name !== me.name)[0];
@@ -503,7 +491,7 @@ function Island({ me, who, online, ex, mode, api, busy, act, onEvent, onTalk, on
     setBlocks(blocked.current);
     net.current?.block(c.id);
     setLines((l) => l.filter((x) => x.from !== c.id));
-    push({ from: "me", who: "", ch: "sys", text: `${c.p.player}: игрок заблокирован. Вернуть можно в настройках (?)` });
+    push({ from: "me", who: "", ch: "sys", text: `${c.p.player}: игрок заблокирован. Вернуть можно в настройках ⚙️` });
     if (pm === `p:${c.id}`) setPm(null);
     setCard(null);
   };
@@ -594,7 +582,7 @@ function Island({ me, who, online, ex, mode, api, busy, act, onEvent, onTalk, on
         setHelp(false);
         return;
       }
-      if (typing) return;
+      if (typing || document.querySelector(".modal-back")) return;
       if (e.key === "Enter" && !(document.activeElement instanceof HTMLButtonElement)) {
         e.preventDefault();
         setChatOpen(true);
@@ -633,6 +621,7 @@ function Island({ me, who, online, ex, mode, api, busy, act, onEvent, onTalk, on
         <button className="w-btn" onClick={() => (sfx.click(), onLeave(), onExit("home"))} aria-label="Выйти из мира домой">
           🏠
         </button>
+        <SettingsButton className="w-btn" />
         <div className="w-pill">
           <span>
             {z.icon} {z.name} {sky}
@@ -899,75 +888,14 @@ function Island({ me, who, online, ex, mode, api, busy, act, onEvent, onTalk, on
               </ul>
             )}
             <p className="muted small">Цели: 8 золотых Глиммов, осколки, небесный сундук, 8 видов рыб, забег по огонькам и голы на лужайке.</p>
-            <fieldset className="w-set">
-              <legend>Настройки</legend>
-              <label>
-                <span>Скорость камеры</span>
-                <input type="range" min={0.4} max={2} step={0.1} value={ctl.sens} onChange={(e) => setCtl({ ...ctl, sens: +e.target.value })} />
-              </label>
-              <label>
-                <span>Перевернуть камеру по вертикали</span>
-                <input type="checkbox" checked={ctl.invert} onChange={(e) => setCtl({ ...ctl, invert: e.target.checked })} />
-              </label>
-              {!touch && (
-                <div>
-                  <span>Камера мышью</span>
-                  <div className="seg">
-                    {(["hover", "drag"] as MouseLook[]).map((q) => (
-                      <button key={q} type="button" className={ctl.mouse === q ? "on" : ""} aria-pressed={ctl.mouse === q} onClick={() => setCtl({ ...ctl, mouse: q })}>
-                        {{ hover: "За курсором", drag: "С зажатой кнопкой" }[q]}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-              <div>
-                <span>Картинка</span>
-                <div className="seg">
-                  {(["auto", "high", "low"] as Quality[]).map((q) => (
-                    <button key={q} type="button" className={ctl.quality === q ? "on" : ""} aria-pressed={ctl.quality === q} onClick={() => setCtl({ ...ctl, quality: q })}>
-                      {{ auto: "Авто", high: "Красиво", low: "Быстро" }[q]}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              {gpuShort() && (
-                <label>
-                  <span>Видеокарта</span>
-                  <small className="muted">{gpuShort()}</small>
-                </label>
-              )}
-              {!touch && gpuKind() !== "ok" && (
-                <div className="small muted">
-                  <GpuSteps />
-                </div>
-              )}
-              <div>
-                <span>Кто может писать мне лично</span>
-                <div className="seg">
-                  {(["all", "ok", "none"] as PmFrom[]).map((q) => (
-                    <button key={q} type="button" className={pmFrom === q ? "on" : ""} aria-pressed={pmFrom === q} onClick={() => setPmFrom(q)}>
-                      {{ all: "Все", ok: "Только ✓", none: "Никто" }[q]}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              {blocks.length > 0 && (
-                <div className="w-blocks">
-                  <span>Заблокированы</span>
-                  <div>
-                    {blocks.map((b) => (
-                      <button key={b.id} type="button" onClick={() => setBlocks((c) => c.filter((x) => x.id !== b.id))} aria-label={`Разблокировать: ${b.name}`}>
-                        {b.name} ✕
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </fieldset>
-            <button className="btn btn-play" autoFocus onClick={closeHelp}>
-              Гулять!
-            </button>
+            <div className="row-center">
+              <button className="btn btn-ghost" onClick={() => showSettings(true)}>
+                ⚙️ Настройки
+              </button>
+              <button className="btn btn-play" autoFocus onClick={closeHelp}>
+                Гулять!
+              </button>
+            </div>
           </div>
         </div>
       )}

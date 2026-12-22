@@ -5,6 +5,7 @@ import { autoQuality, buildPet3D, Pet3D } from "./pet3d";
 import { Islet, makeIslet } from "./diorama";
 import { breath, envFor, resizeShadow, studioLights, warmUp } from "./studio";
 import { Governor, Pace, fitRatio, resting } from "./perf";
+import { onSettings, settings } from "./settings";
 import { Outfit } from "./extras";
 
 export type StagePet = { dna: number[]; stage: number; form: number; outfit?: Outfit };
@@ -54,6 +55,7 @@ export class PetStage3D {
   private petScale = 1;
   private gov = new Governor((l) => this.ease(l));
   private pace = new Pace();
+  private unset = onSettings(() => this.dead || this.ease(this.gov.look));
   private under = false;
   private underAt = 0;
   private key!: THREE.DirectionalLight;
@@ -74,7 +76,7 @@ export class PetStage3D {
     const s = this.scene;
     s.environmentIntensity = 0.5;
     // солнце сбоку: на траве видна тень питомца
-    const key = (this.key = studioLights(s, this.gov.level > 1 ? 1024 : 2048, 0.6));
+    const key = (this.key = studioLights(s, this.gov.look > 1 ? 1024 : 2048, 0.6));
     key.intensity = 3.2;
     key.position.set(3.4, 4.4, 2.2);
     key.shadow.radius = 5;
@@ -133,7 +135,7 @@ export class PetStage3D {
       this.pet.dispose();
     }
     this.pet = buildPet3D(p.dna, p.stage, p.form, p.outfit ?? {}, autoQuality());
-    this.pet.fluff(this.gov.level < 2 ? 1 : this.gov.level < 4 ? 0.5 : 0.25);
+    this.pet.fluff(this.gov.look < 2 ? 1 : this.gov.look < 4 ? 0.5 : 0.25);
     this.petScale = this.pet.root.scale.y;
     this.turn.add(this.pet.root);
     // камера смотрит в центр питомца: малыши ниже, взрослые выше
@@ -224,10 +226,11 @@ export class PetStage3D {
   }
 
   private ratio() {
-    return fitRatio(this.host.clientWidth, this.host.clientHeight, 2, 1.6) * [1, 0.95, 0.85, 0.75, 0.65][this.gov.level];
+    return fitRatio(this.host.clientWidth, this.host.clientHeight, 2, 1.6) * [1, 0.95, 0.85, 0.75, 0.65][this.gov.look];
   }
   /** Слабое устройство: снижаем чёткость и густоту меха, чтобы движения остались плавными. */
   private ease(l: number) {
+    this.key.castShadow = settings().shadows;
     this.renderer.setPixelRatio(this.ratio());
     this.resize();
     this.pet?.fluff(l < 2 ? 1 : l < 4 ? 0.5 : 0.25);
@@ -273,7 +276,7 @@ export class PetStage3D {
     }
     // питомец просто дышит и смотрит по сторонам: 30 кадров достаточно, на касания отвечаем полной скоростью
     const calm = !this.react && !this.pointers.size && resting(now, 4000);
-    if (!this.pace.tick(now, calm ? 30 : this.gov.fps)) return;
+    if (!this.pace.tick(now, calm ? 30 : this.gov.cap)) return;
     if (calm) this.gov.rest();
     else if (this.last) this.gov.frame((now - this.last) / 1000, this.pace.hz);
     const beat = this.last ? Math.min(3, ((now - this.last) / 1000) * 60) : 1;
@@ -362,6 +365,7 @@ export class PetStage3D {
 
   dispose() {
     this.dead = true;
+    this.unset();
     cancelAnimationFrame(this.raf);
     this.ro.disconnect();
     this.io.disconnect();
