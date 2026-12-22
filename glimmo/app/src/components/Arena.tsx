@@ -1,6 +1,7 @@
 // Экран арены: выбор бойца и соперника, 3D-бой по раундам и итог.
 import { useEffect, useMemo, useRef, useState } from "react";
 import PetSvg from "./PetSvg";
+import GpuHint from "./GpuHint";
 import { Params, Pet, stageOf } from "../game/model";
 import { Outfit } from "../game/extras";
 import { sfx } from "../game/sound";
@@ -362,6 +363,7 @@ export default function Arena({ pets, params, outfits, board, rating, wins, loss
               );
             })}
           </div>
+          <GpuHint />
           <button className="btn btn-play arena-go" onClick={start}>
             ⚔️ В бой!
           </button>

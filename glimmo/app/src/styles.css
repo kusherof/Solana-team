@@ -1210,3 +1210,6 @@ img.pet-photo { animation: photoIn 0.35s ease both; }
 }
 .feeder-note { margin: 12px 0 0 !important; }
 .b-shop { background-position: 82% 40%; }
+
+.gpu-hint { padding: 14px 16px; border-color: var(--amber); }
+.gpu-hint p { margin: 6px 0 10px; font-size: 14px; }
