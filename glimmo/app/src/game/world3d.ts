@@ -6,6 +6,7 @@ import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { Emote, Pet3D, buildPet3D } from "./pet3d";
 import { Outfit } from "./extras";
 import { envFor } from "./studio";
@@ -39,6 +40,33 @@ type Unit = {
   kind: "me" | "player" | "npc" | "mate";
   walk?: { zone: ZoneId; wait: number; tx: number; tz: number; stuck: number };
   shadow: THREE.Mesh;
+  /** пружина: приседает при приземлении и вытягивается в прыжке */
+  /** скорость по последним двум точкам: между пакетами игрок движется, а не прыгает */
+  nv: { x: number; z: number; t: number };
+  sq: number;
+  base: number;
+  sqv: number;
+  wasAir: boolean;
+  lastYaw: number;
+  step: number;
+};
+export type Quality = "auto" | "high" | "low";
+export type Controls = { quality: Quality; sens: number; invert: boolean };
+
+/** Лучи солнца сквозь листву, лёгкая виньетка и цвет кадра. */
+const GRADE = {
+  uniforms: { tDiffuse: { value: null }, uS: { value: new THREE.Vector2(0.5, 0.5) }, uK: { value: 0 }, uC: { value: new THREE.Color(1, 0.8, 0.6) } },
+  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `varying vec2 vUv; uniform sampler2D tDiffuse; uniform vec2 uS; uniform float uK; uniform vec3 uC;
+    float ign(vec2 p){ return fract(52.9829189*fract(dot(p, vec2(0.06711056,0.00583715)))); }
+    void main(){ vec4 t = texture2D(tDiffuse, vUv); vec3 c = t.rgb;
+      if(uK > 0.01){ vec2 d = (uS-vUv)/16.0*0.85; vec2 p = vUv + d*ign(gl_FragCoord.xy); float s = 0.0, w = 1.0;
+        for(int i=0;i<16;i++){ vec3 q = texture2D(tDiffuse, clamp(p,0.001,0.999)).rgb; s += smoothstep(0.85,1.5,dot(q,vec3(0.3,0.5,0.2)))*w; w *= 0.93; p += d; }
+        c += uC*s*0.045*uK; }
+      float l = dot(c, vec3(0.3,0.55,0.15)); c = mix(vec3(l), c, 1.08);
+      c *= mix(vec3(0.95,0.96,1.06), vec3(1.03,1.01,0.96), smoothstep(0.05,0.7,l));
+      vec2 q = vUv-0.5; c *= 1.0-dot(q,q)*0.42;
+      gl_FragColor = vec4(c, t.a); }`,
 };
 
 /** Где спрятаны золотые Глиммы. */
@@ -77,6 +105,7 @@ export class World3D {
   camera = new THREE.PerspectiveCamera(52, 1, 0.1, 460);
   private composer: EffectComposer | null = null;
   private bloom: UnrealBloomPass | null = null;
+  private grade: ShaderPass | null = null;
   private sh: Shared = makeShared();
   private ter: Terrain;
   private sky: ReturnType<typeof makeSky>;
@@ -97,7 +126,24 @@ export class World3D {
   private keys = new Set<string>();
   private joy = { x: 0, y: 0 };
   private runHeld = false;
+  private vx = 0;
+  private vz = 0;
   private vy = 0;
+  /** прыжок засчитывается и чуть раньше касания земли, и сразу после края */
+  private jumpAsked = -9;
+  private leftGround = -9;
+  private goal: { x: number; z: number; stuck: number } | null = null;
+  private marker!: THREE.Mesh;
+  private yawV = 0;
+  private distTo2 = 7;
+  private camD = 7;
+  private dip = 0;
+  private idle = 0;
+  private pads = { a: false, x: false };
+  private ctl: Controls = { quality: "auto", sens: 1, invert: false };
+  private puffs!: THREE.InstancedMesh;
+  private puffList: { x: number; y: number; z: number; vx: number; vy: number; vz: number; t: number; life: number; s: number }[] = [];
+  private puffI = 0;
   private jumps = 0;
   private grounded = true;
   private yaw = 0;
@@ -155,9 +201,9 @@ export class World3D {
     this.petals = makeMotes(this.sh, opts.mobile ? 90 : 220, 30, "petal");
     s.add(this.ter.mesh, this.sky.mesh, this.water.mesh, this.grass.mesh, this.flies.pts, this.petals.pts, this.hemi, this.sun, this.sun.target);
     this.sun.castShadow = true;
-    this.sun.shadow.mapSize.setScalar(opts.mobile ? 1024 : 2048);
+    this.sun.shadow.mapSize.setScalar(opts.mobile ? 1536 : 2048);
     const c = this.sun.shadow.camera;
-    const R = opts.mobile ? 20 : 30;
+    const R = this.R;
     c.left = c.bottom = -R;
     c.right = c.top = R;
     c.near = 1;
@@ -168,6 +214,8 @@ export class World3D {
     this.village();
     this.skyIslands();
     this.treasures(opts.relicsFound);
+    this.groundAo();
+    this.makeFx();
 
     this.me = this.spawn("me", me, "me", { x: SPAWN.x, z: SPAWN.z, yaw: Math.PI });
     this.yaw = 0;
@@ -178,6 +226,7 @@ export class World3D {
       this.composer.addPass(new RenderPass(s, this.camera));
       this.bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.35, 0.6, 0.92);
       this.composer.addPass(this.bloom);
+      this.composer.addPass((this.grade = new ShaderPass(GRADE)));
       this.composer.addPass(new OutputPass());
     }
     this.ro = new ResizeObserver(() => this.resize());
@@ -201,6 +250,81 @@ export class World3D {
 
   private ratio() {
     return Math.min(devicePixelRatio || 1, this.mobile ? 1.5 : 2) * (this.fps?.scale ?? 1);
+  }
+  private get R() {
+    return this.mobile ? 18 : 25;
+  }
+  /** Настройки игрока: чувствительность камеры и качество картинки. */
+  setControls(c: Controls) {
+    const q = c.quality !== this.ctl.quality;
+    this.ctl = c;
+    if (!q) return;
+    const low = c.quality === "low";
+    this.fps.scale = low ? 0.7 : 1;
+    if (this.bloom) this.bloom.enabled = !low;
+    if (this.grade) this.grade.enabled = !low;
+    const g = this.grass.mesh.geometry as THREE.InstancedBufferGeometry;
+    g.instanceCount = low ? 9000 : g.getAttribute("off").count;
+    this.resize();
+  }
+  private groundAo() {
+    const seen = new Set<object>();
+    const l: { x: number; z: number; r: number; k: number }[] = [];
+    for (const c of this.solids.values())
+      for (const s of c) {
+        if (seen.has(s)) continue;
+        seen.add(s);
+        l.push({ x: s.x, z: s.z, r: s.r + 1.9, k: 0.5 });
+      }
+    this.ter.shade(l);
+  }
+  private makeFx() {
+    // пыль из-под лап и брызги: один набор комочков на всё
+    const g = new THREE.IcosahedronGeometry(1, 2);
+    const pm = new THREE.MeshStandardMaterial({ roughness: 1, transparent: true, opacity: 0.5, depthWrite: false });
+    // к краю пыль прозрачная, поэтому выглядит облачком, а не шариком
+    pm.onBeforeCompile = (s) => {
+      s.fragmentShader = s.fragmentShader.replace("#include <opaque_fragment>", "float soft = abs(dot(normalize(vNormal), normalize(vViewPosition))); diffuseColor.a *= soft*soft*soft;\n#include <opaque_fragment>");
+    };
+    this.puffs = new THREE.InstancedMesh(g, pm, 64);
+    this.puffs.frustumCulled = false;
+    this.puffs.count = 64;
+    const z = new THREE.Matrix4().makeScale(0, 0, 0);
+    for (let i = 0; i < 64; i++) this.puffs.setMatrixAt(i, z), this.puffs.setColorAt(i, new THREE.Color(1, 1, 1));
+    const r = new THREE.RingGeometry(0.34, 0.46, 40);
+    r.rotateX(-Math.PI / 2);
+    this.marker = new THREE.Mesh(r, new THREE.MeshBasicMaterial({ color: 0xfff2c0, transparent: true, depthWrite: false }));
+    this.marker.visible = false;
+    this.scene.add(this.puffs, this.marker);
+  }
+  private puff(x: number, y: number, z: number, n: number, power: number) {
+    const sea = this.ter.at(x, z) < -0.05 && y < 0.25;
+    const path = pathDist(x, z) < 2.2 || Math.hypot(x, z) < 16;
+    const c = new THREE.Color(sea ? 0xe6fbff : path ? 0xe2cdb0 : this.ter.at(x, z) < 1.6 ? 0xf0dcb4 : 0xcfe0a8);
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * 6.28;
+      const k = (this.puffI = (this.puffI + 1) % 64);
+      this.puffList[k] = { x: x + Math.cos(a) * 0.15, y: (sea ? 0 : y) + 0.06, z: z + Math.sin(a) * 0.15, vx: Math.cos(a) * power, vy: (sea ? 2.6 : 0.7) * (0.5 + Math.random() * 0.7), vz: Math.sin(a) * power, t: 0, life: 0.4 + Math.random() * 0.3, s: (sea ? 0.05 : 0.085) * (0.7 + Math.random() * 0.8) };
+      this.puffs.setColorAt(k, c);
+    }
+    if (this.puffs.instanceColor) this.puffs.instanceColor.needsUpdate = true;
+  }
+  private runFx(dt: number) {
+    const m = new THREE.Matrix4();
+    for (let i = 0; i < 64; i++) {
+      const p = this.puffList[i];
+      if (!p || p.t >= p.life) continue;
+      p.t += dt;
+      const k = Math.min(1, p.t / p.life);
+      p.x += p.vx * dt * (1 - k);
+      p.z += p.vz * dt * (1 - k);
+      p.y += p.vy * dt;
+      p.vy -= (p.s < 0.09 ? 9 : 1.2) * dt;
+      const s = p.s * Math.sin(Math.PI * Math.min(1, 0.18 + k * 0.82)) * (1 + k);
+      m.makeScale(s, s, s).setPosition(p.x, p.y, p.z);
+      this.puffs.setMatrixAt(i, k >= 1 ? m.makeScale(0, 0, 0) : m);
+    }
+    this.puffs.instanceMatrix.needsUpdate = true;
   }
   private noMenu = (e: Event) => e.preventDefault();
 
@@ -798,7 +922,7 @@ export class World3D {
     g.position.set(at.x, y, at.z);
     this.scene.add(g);
     // мягкое пятно под лапами: держит питомца на земле и там, где нет теней
-    const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.48, 24), new THREE.MeshBasicMaterial({ color: 0x0a0618, transparent: true, opacity: 0.22, depthWrite: false }));
+    const shadow = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 1.7), new THREE.MeshBasicMaterial({ color: 0x0a0618, map: dotMap(), transparent: true, opacity: 0.5, depthWrite: false }));
     shadow.rotation.x = -Math.PI / 2;
     g.add(shadow);
     const tag = document.createElement("div");
@@ -809,7 +933,7 @@ export class World3D {
     bubble.hidden = true;
     this.overlay.append(tag, bubble);
     const pose: Pose = { x: at.x, y, z: at.z, yaw: at.yaw ?? 0, speed: 0, air: false };
-    const u: Unit = { id, pet, g, pose, to: { ...pose }, tag, bubble, bubbleTill: 0, kind, shadow };
+    const u: Unit = { id, pet, g, pose, to: { ...pose }, tag, bubble, bubbleTill: 0, kind, shadow, nv: { x: 0, z: 0, t: 0 }, base: pet.root.scale.x, sq: 0, sqv: 0, wasAir: false, lastYaw: pose.yaw, step: 0 };
     this.units.set(id, u);
     return u;
   }
@@ -837,6 +961,10 @@ export class World3D {
     const u = this.units.get(id);
     if (!u) return;
     if (Math.hypot(p.x - u.pose.x, p.z - u.pose.z) > 14) Object.assign(u.pose, p);
+    const dt = this.T - u.nv.t;
+    const ok = dt > 0.05 && dt < 1 && p.speed > 0;
+    const v = (a: number, b: number) => (ok ? Math.max(-9, Math.min(9, (a - b) / dt)) : 0);
+    u.nv = { x: v(p.x, u.to.x), z: v(p.z, u.to.z), t: this.T };
     u.to = p;
   }
   addNpc(id: string, a: Avatar, zone: ZoneId) {
@@ -911,7 +1039,8 @@ export class World3D {
     const spot: Record<ZoneId, [number, number]> = { plaza: [SPAWN.x, SPAWN.z], forest: [-46, -14], crystal: [44, -40], lake: [32, 27], sakura: [-34, 38], sky: [8, -60], beach: [4, 84] };
     [p.x, p.z] = spot[id];
     p.y = this.ground(p.x, p.z, 0) + 1;
-    this.vy = 0;
+    this.vx = this.vy = this.vz = 0;
+    this.goal = null;
     p.yaw = Math.atan2(z.x - p.x, z.z - p.z);
     if (id === "plaza") p.yaw = Math.PI;
     this.yaw = p.yaw + Math.PI;
@@ -940,16 +1069,34 @@ export class World3D {
 
   /* ---------- управление ---------- */
   setJoy(x: number, y: number) {
+    if (x || y) this.goal = null;
     this.joy = { x, y };
     this.runHeld = Math.hypot(x, y) > 0.82;
   }
   jump() {
-    if (this.grounded || this.jumps < 2) {
-      this.vy = this.jumps === 0 ? 8.8 : 7.8;
-      this.jumps = this.grounded ? 1 : 2;
-      this.grounded = false;
-      if (this.jumps === 2) this.poof(this.me.pose.x, this.me.pose.y, this.me.pose.z, 0xffffff);
+    const p = this.me.pose;
+    const edge = !this.grounded && this.jumps === 1 && this.T - this.leftGround < 0.13 && this.vy <= 0;
+    if (this.grounded || edge) {
+      this.vy = 8.8;
+      this.jumps = 1;
+      this.leftGround = -9;
+      this.me.sqv = 5;
+      this.puff(p.x, p.y, p.z, 5, 1.4);
+    } else if (this.jumps < 2) {
+      this.vy = 7.8;
+      this.jumps = 2;
+      this.me.sqv = 4;
+      this.poof(p.x, p.y, p.z, 0xffffff);
+    } else {
+      // нажали чуть раньше касания: прыгнем сразу, как приземлимся
+      this.jumpAsked = this.T;
+      return;
     }
+    this.grounded = false;
+  }
+  /** Отпустили кнопку рано — прыжок ниже. */
+  jumpEnd() {
+    if (this.vy > 4.5) this.vy = 4.5;
   }
   act() {
     if (this.near) this.ev.onAct(this.near);
@@ -965,7 +1112,7 @@ export class World3D {
   private onKey = (e: KeyboardEvent) => {
     if (this.paused || this.typing() || e.ctrlKey || e.metaKey || e.altKey) return;
     const c = e.code;
-    if (/^(Key[WASDE]|Arrow|Space|Shift)/.test(c)) {
+    if (/^(Key[WASDEQR]|Arrow|Space|Shift)/.test(c)) {
       if (c !== "ShiftLeft" && c !== "ShiftRight") e.preventDefault();
       if (!e.repeat) {
         if (c === "Space") this.jump();
@@ -974,7 +1121,10 @@ export class World3D {
       this.keys.add(c);
     }
   };
-  private offKey = (e: KeyboardEvent) => this.keys.delete(e.code);
+  private offKey = (e: KeyboardEvent) => {
+    if (e.code === "Space") this.jumpEnd();
+    this.keys.delete(e.code);
+  };
   private clearKeys = () => {
     this.keys.clear();
     this.joy = { x: 0, y: 0 };
@@ -998,7 +1148,7 @@ export class World3D {
     if (this.pinch.size === 2) {
       const [a, b] = [...this.pinch.values()];
       const d = Math.hypot(a.x - b.x, a.y - b.y);
-      if (this.pinchD) this.dist = Math.max(3.2, Math.min(14, (this.dist * this.pinchD) / d));
+      if (this.pinchD) this.distTo2 = Math.max(3.2, Math.min(14, (this.distTo2 * this.pinchD) / d));
       this.pinchD = d;
       return;
     }
@@ -1009,8 +1159,10 @@ export class World3D {
     d.x = e.clientX;
     d.y = e.clientY;
     d.moved += Math.abs(dx) + Math.abs(dy);
-    this.yaw -= dx * 0.0062;
-    this.pitch = Math.max(-0.12, Math.min(1.25, this.pitch + dy * 0.0045));
+    const k = this.ctl.sens;
+    this.yaw -= dx * 0.0062 * k;
+    this.yawV = -dx * 0.0062 * k * 30;
+    this.pitch = Math.max(-0.12, Math.min(1.25, this.pitch + dy * 0.0045 * k * (this.ctl.invert ? -1 : 1)));
     this.lastDrag = this.T;
   };
   private lastDrag = -9;
@@ -1023,7 +1175,7 @@ export class World3D {
     }
   };
   /** Нажатие на игрока или жителя открывает его карточку. */
-  private tap(x: number, y: number) {
+  tap(x: number, y: number) {
     const b = this.renderer.domElement.getBoundingClientRect();
     const v = new THREE.Vector3();
     let best: { u: Unit; d: number } | null = null;
@@ -1035,10 +1187,26 @@ export class World3D {
       if (d < 60 && this.distTo(u.id) < 25 && (!best || d < best.d)) best = { u, d };
     }
     if (best) this.ev.onAct({ kind: best.u.kind as NearKind, id: best.u.id, label: "" });
+    else this.walkTo(((x - b.left) / b.width) * 2 - 1, 1 - ((y - b.top) / b.height) * 2);
+  }
+  /** Нажатие на землю: питомец сам идёт туда. */
+  private walkTo(nx: number, ny: number) {
+    const o = this.camera.position;
+    const d = new THREE.Vector3(nx, ny, 0.5).unproject(this.camera).sub(o).normalize();
+    for (let s = 1; s < 60; s += 0.25) {
+      const x = o.x + d.x * s;
+      const z = o.z + d.z * s;
+      const h = this.ground(x, z, o.y + d.y * s + 0.3);
+      if (o.y + d.y * s > h) continue;
+      if (h < -0.3) return;
+      this.goal = { x, z, stuck: 0 };
+      this.marker.position.set(x, h + 0.08, z);
+      return;
+    }
   }
   private onWheel = (e: WheelEvent) => {
     e.preventDefault();
-    this.dist = Math.max(3.2, Math.min(14, this.dist * (1 + Math.sign(e.deltaY) * 0.1)));
+    this.distTo2 = Math.max(3.2, Math.min(14, this.distTo2 * (1 + Math.sign(e.deltaY) * 0.12)));
   };
 
   private resize() {
@@ -1072,8 +1240,9 @@ export class World3D {
     this.fps.t += raw;
     if (this.fps.t > 1.5) {
       const f = this.fps.n / this.fps.t;
-      if (f < 34 && this.fps.scale > 0.5) {
+      if (this.ctl.quality === "auto" && f < 34 && this.fps.scale > 0.5) {
         this.fps.scale = Math.max(0.5, this.fps.scale * 0.82);
+        if (this.fps.scale < 0.85 && this.grade) this.grade.enabled = false;
         if (this.fps.scale < 0.7 && this.bloom) this.bloom.enabled = false;
         if (this.fps.scale < 0.6) (this.grass.mesh.geometry as THREE.InstancedBufferGeometry).instanceCount = 9000;
         this.resize();
@@ -1104,30 +1273,60 @@ export class World3D {
       ix += K("KeyD", "ArrowRight") - K("KeyA", "ArrowLeft");
       iy += K("KeyW", "ArrowUp") - K("KeyS", "ArrowDown");
     }
+    const pad = this.paused ? null : this.gamepad(dt);
+    if (pad) (ix += pad.x), (iy += pad.y);
+    let run = this.runHeld || !!pad?.run || this.keys.has("ShiftLeft") || this.keys.has("ShiftRight");
+    if (Math.hypot(ix, iy) > 0.12) this.goal = null;
+    let auto = 0;
+    if (this.goal && !this.paused) {
+      const gx = this.goal.x - p.x;
+      const gz = this.goal.z - p.z;
+      const gd = Math.hypot(gx, gz);
+      if (Math.hypot(this.vx, this.vz) < 0.6) this.goal.stuck += dt;
+      if (gd < 0.35 || this.goal.stuck > 0.8) this.goal = null;
+      else {
+        auto = Math.atan2(gx, gz);
+        iy = Math.min(1, 0.35 + gd * 0.5);
+        ix = 0;
+        run = gd > 7;
+      }
+    }
+    const walking = !!this.goal;
+    this.marker.visible = walking;
+    if (walking) {
+      const k = 1 + Math.sin(T * 6) * 0.12;
+      this.marker.scale.set(k, 1, k);
+    }
     const len = Math.hypot(ix, iy);
     let want = 0;
+    let dir = p.yaw;
     if (len > 0.12) {
-      const run = this.runHeld || this.keys.has("ShiftLeft") || this.keys.has("ShiftRight");
       want = (run ? 8.6 : 4.4) * Math.min(1, len);
-      const a = Math.atan2(ix, iy);
-      const dir = this.yaw + Math.PI - a;
+      dir = walking ? auto : this.yaw + Math.PI - Math.atan2(ix, iy);
+    }
+    // разгон и торможение: на земле быстро, в воздухе плавно
+    const ac = 1 - Math.exp(-dt * (this.grounded ? (want ? 11 : 13) : 3.2));
+    this.vx += (Math.sin(dir) * want - this.vx) * ac;
+    this.vz += (Math.cos(dir) * want - this.vz) * ac;
+    const v0 = Math.hypot(this.vx, this.vz);
+    if (v0 > 0.08) {
       let d = dir - p.yaw;
       d = Math.atan2(Math.sin(d), Math.cos(d));
-      p.yaw += d * Math.min(1, dt * 11);
+      if (want) p.yaw += d * (1 - Math.exp(-dt * 11));
       const depth = 0 - this.ter.at(p.x, p.z);
       const wade = p.y < 0.2 && depth > 0.2 ? 0.55 : 1;
-      const nx = p.x + Math.sin(dir) * want * wade * dt;
-      const nz = p.z + Math.cos(dir) * want * wade * dt;
+      const nx = p.x + this.vx * wade * dt;
+      const nz = p.z + this.vz * wade * dt;
       const g0 = this.ground(nx, nz, p.y);
       // слишком крутой склон и глубокое море не пускают
-      const steep = g0 - p.y > Math.max(0.12, want * dt * 1.9) && this.grounded;
+      const steep = g0 - p.y > Math.max(0.12, v0 * dt * 1.9) && this.grounded;
       if (!steep && this.ter.at(nx, nz) > -1.5 && Math.hypot(nx, nz) < SIZE / 2 - 6) {
         p.x = nx;
         p.z = nz;
       } else {
         // скользим вдоль препятствия
         for (const [ax, az] of [[nx, p.z], [p.x, nz]]) {
-          if (this.ground(ax, az, p.y) - p.y < Math.max(0.12, want * dt * 1.9) && this.ter.at(ax, az) > -1.5) {
+          if (this.ground(ax, az, p.y) - p.y < Math.max(0.12, v0 * dt * 1.9) && this.ter.at(ax, az) > -1.5) {
             p.x = ax;
             p.z = az;
             break;
@@ -1142,15 +1341,24 @@ export class World3D {
     if (p.y <= g || (this.grounded && this.vy <= 0 && p.y - g < 0.35)) {
       p.y = this.grounded ? p.y + (g - p.y) * Math.min(1, dt * 22) : g;
       if (p.y < g) p.y = g;
+      if (!this.grounded && this.vy < -7) this.dip = Math.min(0.35, -this.vy * 0.022);
       this.vy = 0;
       this.grounded = true;
       this.jumps = 0;
+      if (T - this.jumpAsked < 0.13) (this.jumpAsked = -9), this.jump();
     } else {
-      if (this.grounded) this.jumps = 1;
+      if (this.grounded) (this.jumps = 1), (this.leftGround = T);
       this.grounded = false;
     }
-    p.speed = len > 0.12 ? (want > 6 ? 2 : Math.max(0.5, want / 4.4)) : 0;
+    p.speed = v0 < 0.25 ? 0 : v0 > 4.4 ? Math.min(2, 1 + (v0 - 4.4) / 3.6) : Math.max(0.35, v0 / 4.4);
     p.air = !this.grounded && p.y - g > 0.25;
+
+    // постоял без дела — занялся собой
+    this.idle = v0 > 0.2 || !this.grounded ? 0 : this.idle + dt;
+    if (this.idle > 11) {
+      this.idle = -6;
+      this.me.pet.emote((["sit", "spin", "dance"] as Emote[])[Math.floor(Math.random() * 3)]);
+    }
 
     /* остальные */
     for (const u of this.units.values()) {
@@ -1158,9 +1366,10 @@ export class World3D {
       const q = u.pose;
       if (u.kind === "player") {
         const k = Math.min(1, dt * 9);
-        q.x += (u.to.x - q.x) * k;
+        const lead = Math.min(0.4, T - u.nv.t);
+        q.x += (u.to.x + u.nv.x * lead - q.x) * k;
         q.y += (u.to.y - q.y) * k;
-        q.z += (u.to.z - q.z) * k;
+        q.z += (u.to.z + u.nv.z * lead - q.z) * k;
         const d = u.to.yaw - q.yaw;
         q.yaw += Math.atan2(Math.sin(d), Math.cos(d)) * k;
         q.speed = u.to.speed;
@@ -1177,8 +1386,16 @@ export class World3D {
     const ty = p.y + 1.15;
     const tz = p.z;
     // при беге камера сама плавно заходит за спину
-    if (len > 0.3 && T - this.lastDrag > 1.2 && !this.drag) this.yaw += Math.max(-1, Math.min(1, ix)) * -dt * 0.85;
-    const tgt = new THREE.Vector3(tx, ty, tz);
+    if (len > 0.3 && !walking && T - this.lastDrag > 1.2 && !this.drag) this.yaw += Math.max(-1, Math.min(1, ix)) * -dt * 0.85;
+    if (!this.paused) this.yaw += (K("KeyQ", "") - K("KeyR", "")) * dt * 2.2 * this.ctl.sens;
+    // отпустили палец на ходу: камера доезжает по инерции
+    if (!this.drag) {
+      if (T - this.lastDrag < 0.6) this.yaw += this.yawV * dt * 0.5;
+      this.yawV *= Math.exp(-dt * 7);
+    }
+    this.dist += (this.distTo2 - this.dist) * (1 - Math.exp(-dt * 10));
+    this.dip *= Math.exp(-dt * 9);
+    const tgt = new THREE.Vector3(tx + this.vx * 0.09, ty - this.dip, tz + this.vz * 0.09);
     if (this.look.distanceTo(tgt) > 12 || this.snap) this.look.copy(tgt);
     this.look.lerp(tgt, Math.min(1, dt * 12));
     let D = this.dist * (this.camera.aspect < 1 ? 1.1 : 1);
@@ -1188,17 +1405,27 @@ export class World3D {
     for (let i = 1; i <= 8; i++) {
       const s = (D * i) / 8;
       const gy = Math.max(this.ter.at(this.look.x + cx * s, this.look.z + cz * s), 0) + 0.45;
-      if (this.look.y + cy * s < gy) {
+      const px = this.look.x + cx * s;
+      const pz = this.look.z + cz * s;
+      if (this.look.y + cy * s < gy || (s > 1.2 && this.wall(px, pz, this.look.y + cy * s))) {
         D = Math.max(1.6, (D * (i - 0.5)) / 8);
         break;
       }
     }
+    // к стене камера прижимается сразу, а отъезжает не спеша
+    this.camD = this.snap || D < this.camD ? D : this.camD + (D - this.camD) * (1 - Math.exp(-dt * 4));
+    D = this.camD;
     const want3 = new THREE.Vector3(this.look.x + cx * D, this.look.y + cy * D, this.look.z + cz * D);
     want3.y = Math.max(want3.y, Math.max(this.ter.at(want3.x, want3.z), 0) + 0.4);
     if (this.snap) this.camPos.copy(want3);
     this.snap = false;
     this.camPos.lerp(want3, Math.min(1, dt * 14));
     this.camera.position.copy(this.camPos);
+    const fov = (this.camera.aspect < 1 ? 64 : 52) + Math.max(0, v0 - 4.6) * 1.5;
+    if (Math.abs(fov - this.camera.fov) > 0.02) {
+      this.camera.fov += (fov - this.camera.fov) * (1 - Math.exp(-dt * 4));
+      this.camera.updateProjectionMatrix();
+    }
     this.camera.lookAt(this.look.x, this.look.y + 0.25, this.look.z);
     this.camera.updateMatrixWorld();
 
@@ -1212,9 +1439,28 @@ export class World3D {
       u.g.rotation.y = q.yaw;
       const far = v.set(q.x, q.y, q.z).distanceTo(this.camera.position);
       u.g.visible = far < 90;
-      if (u.g.visible) u.pet.update({ t: T, dt, speed: q.speed, air: q.air });
+      if (u.g.visible) {
+        const dy = Math.atan2(Math.sin(q.yaw - u.lastYaw), Math.cos(q.yaw - u.lastYaw));
+        u.pet.update({ t: T, dt, speed: q.speed, air: q.air, turn: dt > 0 ? dy / dt / 4.5 : 0 });
+        if (u.wasAir && !q.air) {
+          u.sqv -= 6.5;
+          if (far < 30) this.puff(q.x, q.y, q.z, 8, 2);
+        }
+        u.sqv += (-u.sq * 190 - u.sqv * 15) * dt;
+        u.sq = Math.max(-0.28, Math.min(0.28, u.sq + u.sqv * dt));
+        u.pet.root.scale.set(u.base * (1 - u.sq * 0.5), u.base * (1 + u.sq), u.base * (1 - u.sq * 0.5));
+        // пыль на бегу, брызги в воде
+        u.step += q.speed * dt * 4.4;
+        const wet = q.y < 0.1 && this.ter.at(q.x, q.z) < 0;
+        if (u.step > 2.1 && !q.air) {
+          u.step = 0;
+          if (far < 26 && (q.speed > 1.5 || wet)) this.puff(q.x - Math.sin(q.yaw) * 0.3, q.y, q.z - Math.cos(q.yaw) * 0.3, wet ? 4 : 2, 0.7);
+        }
+      }
+      u.wasAir = q.air;
+      u.lastYaw = q.yaw;
       u.shadow.position.y = this.ground(q.x, q.z, q.y) - q.y + 0.03;
-      (u.shadow.material as THREE.MeshBasicMaterial).opacity = 0.24 * Math.max(0.2, 1 + u.shadow.position.y * 0.3);
+      (u.shadow.material as THREE.MeshBasicMaterial).opacity = 0.62 * Math.max(0.15, 1 + u.shadow.position.y * 0.3);
       v.set(q.x, q.y + u.pet.height + 0.35, q.z).project(this.camera);
       const on = v.z < 1 && far < 34 && Math.abs(v.x) < 1.15 && Math.abs(v.y) < 1.2;
       const showB = on && this.T < u.bubbleTill;
@@ -1227,6 +1473,7 @@ export class World3D {
       if (showB) u.bubble.style.transform = `translate(${px.toFixed(1)}px, ${(py - (u.kind === "me" ? 2 : 24) * sc).toFixed(1)}px) translate(-50%, -100%) scale(${sc.toFixed(2)})`;
     }
 
+    this.runFx(dt);
     this.pickups(T);
     this.sfxPoof = this.sfxPoof.filter((o) => {
       const k = (T - o.t0) / 0.8;
@@ -1264,8 +1511,8 @@ export class World3D {
     k.moon.value = d.moon ? 1 : 0;
     this.water.hor.value.copy(d.mid).lerp(d.hor, 0.5);
     this.sh.uSun.value.copy(d.dir);
-    this.sh.uSunC.value.copy(d.sun).multiplyScalar(d.si * 0.42);
-    this.sh.uAmb.value.copy(d.sky).multiplyScalar(d.hi * 0.72);
+    this.sh.uSunC.value.copy(d.sun).multiplyScalar(d.si * 0.5);
+    this.sh.uAmb.value.copy(d.sky).multiplyScalar(d.hi * 0.56);
     this.sh.uFog.value.copy(d.fog);
     this.sh.uFogD.value = 0.0075;
     this.sh.uNight.value = d.night;
@@ -1273,22 +1520,60 @@ export class World3D {
     (this.scene.fog as THREE.FogExp2).density = 0.0075;
     this.hemi.color.copy(d.sky);
     this.hemi.groundColor.copy(d.gnd);
-    this.hemi.intensity = d.hi * 1.15;
+    this.hemi.intensity = d.hi * (0.66 + d.night * 0.3);
     this.sun.color.copy(d.sun);
-    this.sun.intensity = d.si;
+    this.sun.intensity = d.si * (1.5 - d.night * 0.3);
     // тень едет за игроком шагами, чтобы её край не дрожал
     const p = this.me.pose;
-    const q = 0.5;
-    const cx = Math.round(p.x / q) * q;
-    const cz = Math.round(p.z / q) * q;
-    this.sun.target.position.set(cx, p.y, cz);
-    this.sun.position.set(cx + d.dir.x * 60, p.y + d.dir.y * 60, cz + d.dir.z * 60);
-    this.scene.environmentIntensity = 0.32 - d.night * 0.1;
+    // и смещена вперёд по взгляду: за спиной камеры тени не нужны
+    const f = this.R * 0.38;
+    const c = new THREE.Vector3(p.x - Math.sin(this.yaw) * f, p.y, p.z - Math.cos(this.yaw) * f);
+    const rx = new THREE.Vector3(0, 1, 0).cross(d.dir).normalize();
+    const ry = d.dir.clone().cross(rx);
+    const q = (this.R * 2) / this.sun.shadow.mapSize.x;
+    const a = c.dot(rx);
+    const b = c.dot(ry);
+    c.addScaledVector(rx, Math.round(a / q) * q - a).addScaledVector(ry, Math.round(b / q) * q - b);
+    this.sun.target.position.copy(c);
+    this.sun.position.copy(c).addScaledVector(d.dir, 60);
+    const sm = this.sun.shadow.map;
+    this.sh.uSMk.value = sm ? 1 : 0;
+    if (sm) (this.sh.uSM.value = sm.texture), this.sh.uSMx.value.copy(this.sun.shadow.matrix);
+    if (this.grade?.enabled) {
+      const s = new THREE.Vector3().copy(this.camera.position).addScaledVector(d.dir, 100).project(this.camera);
+      const front = this.camera.getWorldDirection(new THREE.Vector3()).dot(d.dir);
+      const u = this.grade.uniforms;
+      u.uS.value.set(s.x * 0.5 + 0.5, s.y * 0.5 + 0.5);
+      u.uK.value = d.moon ? 0 : sstep(0.35, 0.85, front);
+      u.uC.value.copy(d.sun);
+    }
+    this.scene.environmentIntensity = 0.24 - d.night * 0.05;
     this.fireLight.intensity = (14 + d.night * 46) * (0.9 + Math.sin(T * 11) * 0.06 + Math.sin(T * 17.3) * 0.05);
     this.lampMat.emissiveIntensity = 0.5 + d.night * 2.4;
     for (const w of this.windows) w.emissiveIntensity = 0.15 + d.night * 1.9;
     for (const g of this.glowMats) g.m.emissiveIntensity = g.day + (g.night - g.day) * d.night;
     if (this.bloom) this.bloom.strength = 0.16 + d.night * 0.34;
+  }
+
+  /** Стена дома или толстый ствол между камерой и питомцем. */
+  private wall(x: number, z: number, y: number) {
+    for (const s of this.solids.get(Math.floor(x / 8) * 1000 + Math.floor(z / 8)) ?? []) if (s.r > 1.1 && y < Math.min(s.top, this.ter.at(s.x, s.z) + s.r * 2.2) && Math.hypot(x - s.x, z - s.z) < s.r + 0.15) return true;
+    return false;
+  }
+  private gamepad(dt: number) {
+    const g = navigator.getGamepads?.().find((k) => k?.connected && k.mapping === "standard");
+    if (!g) return null;
+    const dz = (v: number) => (Math.abs(v) < 0.16 ? 0 : v);
+    const k = this.ctl.sens;
+    this.yaw -= dz(g.axes[2]) * dt * 2.6 * k;
+    this.pitch = Math.max(-0.12, Math.min(1.25, this.pitch + dz(g.axes[3]) * dt * 1.6 * k * (this.ctl.invert ? -1 : 1)));
+    const a = g.buttons[0]?.pressed;
+    const x = g.buttons[2]?.pressed;
+    if (a && !this.pads.a) this.jump();
+    if (!a && this.pads.a) this.jumpEnd();
+    if (x && !this.pads.x) this.act();
+    this.pads = { a: !!a, x: !!x };
+    return { x: dz(g.axes[0]), y: -dz(g.axes[1]), run: !!g.buttons[7]?.pressed || !!g.buttons[10]?.pressed };
   }
 
   private wander(u: Unit, dt: number) {
@@ -1428,6 +1713,8 @@ export class World3D {
       const mt = m.material as THREE.Material | THREE.Material[] | undefined;
       for (const x of Array.isArray(mt) ? mt : mt ? [mt] : []) x.dispose();
     });
+    this.puffs.dispose();
+    this.grade?.dispose();
     this.composer?.dispose();
     this.bloom?.dispose();
     this.renderer.dispose();

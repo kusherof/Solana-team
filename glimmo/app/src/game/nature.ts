@@ -119,8 +119,9 @@ export class Terrain {
   hTex: THREE.DataTexture;
   zTex: THREE.DataTexture;
   mesh: THREE.Mesh;
+  private half = new Uint16Array(N * N * 4);
   constructor(sh: Shared) {
-    const half = new Uint16Array(N * N * 4);
+    const half = this.half;
     const zone = new Uint8Array(N * N * 4);
     for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) this.h[j * N + i] = rawHeight(i * STEP - SIZE / 2, j * STEP - SIZE / 2);
     const H = (i: number, j: number) => this.h[Math.max(0, Math.min(N - 1, j)) * N + Math.max(0, Math.min(N - 1, i))];
@@ -170,13 +171,14 @@ export class Terrain {
       s.uniforms.zTex = { value: this.zTex };
       s.uniforms.hTex = { value: this.hTex };
       s.uniforms.uT = sh.uTime;
+      s.uniforms.uNt = sh.uNight;
       s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nvarying vec3 wP;").replace("#include <begin_vertex>", "#include <begin_vertex>\nwP = position;");
       s.fragmentShader = s.fragmentShader
-        .replace("#include <common>", `#include <common>\nvarying vec3 wP; uniform sampler2D zTex, hTex; uniform float uT;\n${GLNOISE}`)
+        .replace("#include <common>", `#include <common>\nvarying vec3 wP; uniform sampler2D zTex, hTex; uniform float uT, uNt;\n${GLNOISE}`)
         .replace(
           "#include <color_fragment>",
           `vec2 tuv = (wP.xz/${SIZE.toFixed(1)}+0.5)*${((N - 1) / N).toFixed(6)}+${(0.5 / N).toFixed(6)};
-          vec4 zn = texture2D(zTex, tuv); float slope = texture2D(hTex, tuv).z;
+          vec4 zn = texture2D(zTex, tuv); vec4 hn = texture2D(hTex, tuv); float slope = hn.z;
           float n1 = vn(wP.xz*0.9), n2 = vn(wP.xz*5.0), n3 = vn(wP.xz*17.0);
           float n4 = vn(wP.xz*46.0); vec3 grass = zn.rgb*(0.66+0.35*n1+0.12*n3+0.16*n4) + vec3(0.05,0.05,0.0)*n1;
           vec3 sand = mix(vec3(0.72,0.56,0.36), vec3(0.86,0.72,0.50), n2*0.6+n3*0.4);
@@ -192,11 +194,26 @@ export class Terrain {
           col = mix(sand, col, smoothstep(1.0, 1.9, wP.y + (n1-0.5)*0.7));
           col = mix(col, rock, smoothstep(0.62, 0.92, slope + (n2-0.5)*0.22));
           col *= mix(0.55, 1.0, smoothstep(-0.6, 0.35, wP.y)); // мокрый песок
-          diffuseColor.rgb = pow(col, vec3(1.7));`,
+          diffuseColor.rgb = pow(col, vec3(1.7));
+          // затенение под деревьями и домами, тени облаков днём
+          diffuseColor.rgb *= hn.w*mix(vec3(0.62,0.66,0.82), vec3(1.0), max(cloudShade(wP.xz,uT), uNt));`,
         );
     };
     this.mesh = new THREE.Mesh(g, m);
     this.mesh.receiveShadow = true;
+  }
+  /** Мягкое затенение земли у подножия предметов: без него они будто висят в воздухе. */
+  shade(list: { x: number; z: number; r: number; k: number }[]) {
+    const ao = new Float32Array(N * N).fill(1);
+    for (const s of list) {
+      const i0 = (s.x + SIZE / 2) / STEP;
+      const j0 = (s.z + SIZE / 2) / STEP;
+      const R = s.r / STEP;
+      for (let j = Math.max(0, Math.floor(j0 - R)); j <= Math.min(N - 1, j0 + R); j++)
+        for (let i = Math.max(0, Math.floor(i0 - R)); i <= Math.min(N - 1, i0 + R); i++) ao[j * N + i] *= 1 - s.k * sstep(R, 0, Math.hypot(i - i0, j - j0));
+    }
+    for (let q = 0; q < N * N; q++) this.half[q * 4 + 3] = THREE.DataUtils.toHalfFloat(Math.max(0.42, ao[q]));
+    this.hTex.needsUpdate = true;
   }
   at(x: number, z: number) {
     const u = Math.max(0, Math.min(N - 1.001, (x + SIZE / 2) / STEP));
@@ -220,7 +237,9 @@ export class Terrain {
 export const GLNOISE = /* glsl */ `
 float vh(vec2 p){ vec3 q = fract(vec3(p.xyx)*0.1031); q += dot(q, q.yzx+33.33); return fract((q.x+q.y)*q.z); }
 float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(vh(i),vh(i+vec2(1,0)),f.x), mix(vh(i+vec2(0,1)),vh(i+vec2(1,1)),f.x), f.y); }
-float vfbm(vec2 p){ float s=0.0,a=0.5; for(int i=0;i<4;i++){ s+=a*vn(p); p=p*2.03+17.1; a*=0.5; } return s; }`;
+float vfbm(vec2 p){ float s=0.0,a=0.5; for(int i=0;i<4;i++){ s+=a*vn(p); p=p*2.03+17.1; a*=0.5; } return s; }
+// тени облаков медленно плывут по острову
+float cloudShade(vec2 p, float t){ return smoothstep(0.34,0.6, vn(p*0.021+t*vec2(0.021,0.012))*0.68+vn(p*0.055+t*vec2(0.03,0.02))*0.32); }`;
 
 /* ---------- общие настройки света ---------- */
 export type Shared = {
@@ -232,6 +251,10 @@ export type Shared = {
   uFogD: { value: number };
   uNight: { value: number };
   uMe: { value: THREE.Vector3 };
+  /** карта теней солнца: по ней тень ложится и на траву */
+  uSM: { value: THREE.Texture | null };
+  uSMx: { value: THREE.Matrix4 };
+  uSMk: { value: number };
 };
 export const makeShared = (): Shared => ({
   uTime: { value: 0 },
@@ -242,6 +265,9 @@ export const makeShared = (): Shared => ({
   uFogD: { value: 0.007 },
   uNight: { value: 0 },
   uMe: { value: new THREE.Vector3() },
+  uSM: { value: null },
+  uSMx: { value: new THREE.Matrix4() },
+  uSMk: { value: 0 },
 });
 
 /* ---------- время суток ---------- */
@@ -324,7 +350,7 @@ export function makeWater(sh: Shared, ter: Terrain) {
     transparent: true,
     uniforms: { ...sh, hTex: { value: ter.hTex }, deep, hor },
     vertexShader: `varying vec3 wP; void main(){ vec4 w = modelMatrix*vec4(position,1.0); wP = w.xyz; gl_Position = projectionMatrix*viewMatrix*w; }`,
-    fragmentShader: `varying vec3 wP; uniform sampler2D hTex; uniform vec3 uSun, uSunC, uAmb, uFog, deep, hor; uniform float uTime, uFogD, uNight;\n${GLNOISE}
+    fragmentShader: `varying vec3 wP; uniform sampler2D hTex; uniform vec3 uSun, uSunC, uAmb, uFog, deep, hor, uMe; uniform float uTime, uFogD, uNight;\n${GLNOISE}
     float wv(vec2 p){ return vn(p*0.55+uTime*vec2(0.35,0.2))*0.6 + vn(p*1.3-uTime*vec2(0.3,0.45))*0.3 + vn(p*3.1+uTime*vec2(0.7,-0.5))*0.13; }
     void main(){
       vec2 uv = wP.xz/${SIZE.toFixed(1)}+0.5; float gh = (uv.x<0.0||uv.y<0.0||uv.x>1.0||uv.y>1.0) ? -8.0 : texture2D(hTex, uv).x;
@@ -337,6 +363,9 @@ export function makeWater(sh: Shared, ter: Terrain) {
       c += uSunC*pow(max(dot(R,uSun),0.0),220.0)*2.2;
       // ночью вода у берега мерцает
       c += vec3(0.1,0.9,0.85)*uNight*pow(vn(wP.xz*1.7+uTime*0.3),5.0)*smoothstep(3.0,0.2,dep)*0.9;
+      // круги на воде вокруг питомца
+      float ml = length(wP.xz-uMe.xz); float rip = (1.0-smoothstep(0.0,0.35,uMe.y))*exp(-ml*1.5)*smoothstep(0.2,0.45,ml)*smoothstep(0.55,0.95,sin(ml*8.0-uTime*6.0));
+      c += vec3(0.8,0.95,1.0)*lightC*rip*0.9;
       float foam = smoothstep(0.42,0.0,dep-0.12*sin(uTime*1.3+vn(wP.xz*0.5)*9.0))*smoothstep(0.35,0.6,vn(wP.xz*3.0+uTime*0.4)+0.18);
       c = mix(c, vec3(0.95,0.98,1.0)*lightC*1.2, foam*0.8);
       float d = length(cameraPosition-wP); c = mix(uFog, c, exp(-d*d*uFogD*uFogD));
@@ -368,7 +397,10 @@ export function makeGrass(sh: Shared, ter: Terrain, count: number, span: number)
   const m = new THREE.ShaderMaterial({
     side: THREE.DoubleSide,
     uniforms: { ...sh, hTex: { value: ter.hTex }, zTex: { value: ter.zTex }, uC: { value: new THREE.Vector2() } },
-    vertexShader: `attribute vec4 off; uniform sampler2D hTex, zTex; uniform vec2 uC; uniform vec3 uMe; uniform float uTime; varying vec3 vC; varying float vH, vD; varying vec3 wN;\n${GLNOISE}
+    vertexShader: `attribute vec4 off; uniform sampler2D hTex, zTex, uSM; uniform mat4 uSMx; uniform float uSMk; uniform vec2 uC; uniform vec3 uMe, uSun; uniform float uTime, uNight; varying vec3 vC; varying float vH, vD, vS, vB;
+    #include <packing>
+    float smp(vec3 s){ return step(s.z, unpackRGBAToDepth(texture2D(uSM, s.xy))); }
+    ${GLNOISE}
     void main(){
       float S = ${span.toFixed(1)};
       vec2 p = uC + mod(off.xy-uC, S) - S*0.5; p = p; // плитка вокруг игрока
@@ -379,15 +411,21 @@ export function makeGrass(sh: Shared, ter: Terrain, count: number, span: number)
       float on = step(off.w, h.y)*edge;
       float H = (0.24+0.34*fract(off.w*7.3))*tall*on;
       float a = off.z; vec3 q = position; float k = q.y;
-      float wind = sin(uTime*1.6+p.x*0.35+p.y*0.25)*0.5+vn(p*0.25+uTime*0.6)*1.2-0.3;
+      float gust = smoothstep(0.45,0.8,vn(p*0.07-uTime*vec2(0.42,0.2))); // порывы идут волной по полю
+      float wind = sin(uTime*1.6+p.x*0.35+p.y*0.25)*0.35+vn(p*0.25+uTime*0.6)*0.9-0.25+gust*(1.5+0.25*sin(uTime*7.0+off.w*30.0));
       vec2 bend = vec2(cos(a),sin(a))*0.28*fract(off.w*13.7) + vec2(0.7,0.35)*wind*0.3;
       vec2 dm = p-uMe.xz; float dl = length(dm); float push = (1.0-smoothstep(0.25,1.0,dl))*step(abs(uMe.y-h.x),1.2);
       bend += dm/max(dl,0.05)*push*1.3;
       vec3 w = vec3(p.x, h.x-0.03, p.y); w.xz += vec2(cos(a+1.57),sin(a+1.57))*q.x*(0.8+tall*0.5)*step(0.001,H); w.y += k*H*(1.0-push*0.45); w.xz += bend*k*k*H;
-      vH = k; vC = z.rgb*mix(0.85,1.25,fract(off.w*3.7)); vec4 mv = viewMatrix*vec4(w,1.0); vD = -mv.z; gl_Position = projectionMatrix*mv; }`,
-    fragmentShader: `uniform vec3 uSun, uSunC, uAmb, uFog; uniform float uFogD, uNight; varying vec3 vC; varying float vH, vD;
+      vS = 1.0;
+      if(uSMk > 0.5){ vec4 sc = uSMx*vec4(p.x, h.x+0.12+H*0.3*k, p.y, 1.0); vec3 s = sc.xyz/sc.w; s.z -= 0.0022;
+        if(s.x>0.01&&s.y>0.01&&s.x<0.99&&s.y<0.99&&s.z<1.0){ float o = 0.0016; vS = (smp(s+vec3(o,o*0.4,0.0))+smp(s+vec3(-o*0.4,o,0.0))+smp(s+vec3(-o,-o*0.4,0.0))+smp(s+vec3(o*0.4,-o,0.0)))*0.25; } }
+      vS *= mix(0.5, 1.0, max(cloudShade(p,uTime), uNight));
+      vec3 vd = normalize(w-cameraPosition); vB = pow(max(dot(vd, uSun),0.0),3.0); // просвет против солнца
+      vH = k; vC = z.rgb*mix(0.82,1.22,fract(off.w*3.7))*h.w*(1.0+gust*0.12*k); vec4 mv = viewMatrix*vec4(w,1.0); vD = -mv.z; gl_Position = projectionMatrix*mv; }`,
+    fragmentShader: `uniform vec3 uSun, uSunC, uAmb, uFog; uniform float uFogD, uNight; varying vec3 vC; varying float vH, vD, vS, vB;
     void main(){ vec3 g = pow(vC, vec3(1.7)); vec3 c = mix(g*0.8, g*1.9+vec3(0.09,0.11,0.02), vH*vH*0.6+vH*0.4);
-      vec3 l = uAmb*0.62 + uSunC*(0.38+0.2*vH)*max(uSun.y,0.25); c *= l*1.15;
+      vec3 l = uAmb*(0.5+0.2*vH) + uSunC*(0.46+0.24*vH)*max(uSun.y,0.25)*vS; c *= l*1.15; c += g*vec3(1.5,1.6,0.5)*uSunC*vB*vS*vH*0.5;
       c = mix(uFog, c, exp(-vD*vD*uFogD*uFogD)); gl_FragColor = vec4(c,1.0);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>

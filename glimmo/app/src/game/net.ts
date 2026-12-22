@@ -1,6 +1,12 @@
-// Живые игроки в открытом мире. Сервера нет: браузеры находят друг друга через публичные
-// реле Nostr и дальше общаются напрямую по WebRTC (библиотека trystero).
-// Всё, что приходит от других игроков, считается недоверенным: проверяем и обрезаем.
+// Живые игроки в открытом мире. Прямых соединений между игроками нет, поэтому IP-адреса друг друга
+// они не видят: всё идёт через публичные почтовые серверы MQTT. Адрес видит только сам сервер.
+//
+// Сервер и посторонние считаются недоверенными:
+//  • у каждого входа своя пара ключей, id игрока — отпечаток открытого ключа, все сообщения подписаны,
+//    так что писать или двигаться за другого нельзя;
+//  • личные сообщения зашифрованы (ECDH P-256 + AES-GCM), сервер видит только шифр;
+//  • всё, что пришло, проверяется и обрезается.
+import { Mqtt } from "./mqtt";
 import type { Emote } from "./pet3d";
 import type { Avatar, Pose } from "./world3d";
 import { ACCESSORIES, Outfit } from "./extras";
@@ -20,7 +26,6 @@ export type NetEvents = {
 export const MAX_CHAT = 160;
 export const MAX_PEERS = 24;
 const EMOTES: Emote[] = ["wave", "dance", "jump", "sit", "love", "spin", "sleep"];
-const APP = "glimmo-world-v1";
 
 const num = (v: unknown, lo: number, hi: number, d = lo) => (typeof v === "number" && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : d);
 /** Без управляющих символов, меток направления текста и лишних пробелов. */
@@ -74,117 +79,220 @@ class Limit {
     return true;
   }
 }
-type Peer = { profile: Profile | null; pose: Pose | null; chat: Limit; emote: Limit; prof: Limit };
+type Peer = { profile: Profile; pose: Pose | null; key: CryptoKey; dh: string; seq: number; seen: number; chat: Limit; emote: Limit; prof: Limit };
+type Kind = "hi" | "pos" | "chat" | "emo" | "bye";
+type Wire = { i: string; n: number; k: Kind; d: any };
+
+const BROKERS = ["wss://broker.emqx.io:8084/mqtt", "wss://broker.hivemq.com:8884/mqtt"];
+const EC = { name: "ECDSA", namedCurve: "P-256" } as const;
+const DH = { name: "ECDH", namedCurve: "P-256" } as const;
+const SIG = { name: "ECDSA", hash: "SHA-256" } as const;
+/** Молчащий столько миллисекунд игрок считается ушедшим. */
+const GONE = 14000;
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+const b64 = (b: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(b as ArrayBuffer))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const unb64 = (s: string) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+const idOf = async (raw: Uint8Array) => b64(await crypto.subtle.digest("SHA-256", raw as BufferSource)).slice(0, 22);
 
 export class WorldNet {
   private peers = new Map<string, Peer>();
-  private room: any = null;
-  private act: Record<string, any> = {};
+  private links: Mqtt[] = [];
+  private topic = "";
+  private id = "";
+  private sign!: CryptoKeyPair;
+  private dh!: CryptoKeyPair;
+  private pub = { v: "", e: "" };
+  private secrets = new Map<string, Promise<CryptoKey>>();
+  private seq = 0;
   private stop = false;
   private last = "";
   private lastAt = 0;
-  private timer = 0;
-  private watch = 0;
+  private timers: number[] = [];
   private mine = new Limit(5, 8000);
+  private strangers = new Limit(60, 10000);
+  private hiAt = -1e9;
+  private hiSoon = 0;
+  /** сообщения разбираем строго по очереди: проверка подписи асинхронная */
+  private queue: Promise<void> = Promise.resolve();
+  private queued = 0;
 
   constructor(private me: Profile, private ev: NetEvents) {}
 
   async join(roomId = "island-1") {
     this.ev.onState("connecting");
     try {
-      const { joinRoom, getRelaySockets } = await import("trystero");
+      this.topic = `glimmo/world-v2/${roomId}`;
+      this.sign = (await crypto.subtle.generateKey(EC, false, ["sign", "verify"])) as CryptoKeyPair;
+      this.dh = (await crypto.subtle.generateKey(DH, false, ["deriveKey"])) as CryptoKeyPair;
+      const v = new Uint8Array(await crypto.subtle.exportKey("raw", this.sign.publicKey));
+      this.pub = { v: b64(v), e: b64(await crypto.subtle.exportKey("raw", this.dh.publicKey)) };
+      this.id = await idOf(v);
       if (this.stop) return;
-      // ?relay=ws://… — своё реле для проверки
+      // ?relay=ws://… — свой сервер для проверки
       const own = import.meta.env.DEV ? new URLSearchParams(location.search).get("relay") : null;
-      const room: any = joinRoom({ appId: APP, identity: "none", ...(own ? { relayConfig: { urls: [own] } } : {}) } as any, roomId);
-      this.room = room;
-      for (const k of ["prof", "pos", "chat", "emo"]) this.act[k] = room.makeAction(k);
-      room.onPeerJoin(({ peerId }: { peerId: string }) => {
-        if (this.peers.size >= MAX_PEERS) return;
-        this.peer(peerId);
-        this.send("prof", this.me, peerId);
-        if (this.last) this.send("pos", JSON.parse(this.last), peerId);
-      });
-      room.onPeerLeave(({ peerId }: { peerId: string }) => {
-        const p = this.peers.get(peerId);
-        this.peers.delete(peerId);
-        if (p?.profile) this.ev.onLeave(peerId);
-      });
-      this.act.prof.onMessage((d: any, { peerId }: any) => {
-        const p = this.peers.get(peerId);
-        const prof = p && p.prof.ok() ? readProfile(d) : null;
-        if (!p || !prof) return;
-        p.profile = prof;
-        this.ev.onJoin(peerId, prof, p.pose);
-      });
-      this.act.pos.onMessage((d: any, { peerId }: any) => {
-        const p = this.peers.get(peerId);
-        const pose = p && readPose(d);
-        if (!p || !pose) return;
-        p.pose = pose;
-        if (p.profile) this.ev.onMove(peerId, pose);
-      });
-      this.act.chat.onMessage((d: any, { peerId }: any) => {
-        const p = this.peers.get(peerId);
-        if (!p?.profile || !p.chat.ok()) return;
-        const text = tidy(cleanText(d?.t, MAX_CHAT));
-        const ch: Channel = d?.c === "near" || d?.c === "pm" ? d.c : "world";
-        if (text) this.ev.onChat(peerId, ch, text);
-      });
-      this.act.emo.onMessage((d: any, { peerId }: any) => {
-        const p = this.peers.get(peerId);
-        if (p?.profile && EMOTES.includes(d) && p.emote.ok()) this.ev.onEmote(peerId, d);
-      });
-      // честный статус: «в сети», только когда открыто хотя бы одно реле или уже есть собеседник
+      this.links = (own ? [own] : BROKERS).map((url) => new Mqtt(url, this.topic, (b) => this.receive(b), () => this.hello(true)));
       const since = performance.now();
       let shown: NetState = "connecting";
-      this.watch = window.setInterval(() => {
-        const open = this.peers.size > 0 || Object.values(getRelaySockets()).some((x) => x?.readyState === 1);
-        const s: NetState = open ? "on" : performance.now() - since > 15000 ? "error" : "connecting";
-        if (s !== shown) this.ev.onState((shown = s));
-      }, 700);
+      this.timers.push(
+        window.setInterval(() => {
+          const s: NetState = this.links.some((l) => l.open) ? "on" : performance.now() - since > 15000 ? "error" : "connecting";
+          if (s !== shown) this.ev.onState((shown = s));
+          const now = performance.now();
+          for (const [id, p] of this.peers) if (now - p.seen > GONE) this.drop(id);
+        }, 700),
+        window.setInterval(() => this.hello(false), 20000),
+      );
     } catch (e) {
       console.warn("Сеть мира недоступна", e);
       if (!this.stop) this.ev.onState("error");
     }
   }
-  private peer(id: string) {
-    let p = this.peers.get(id);
-    if (!p) this.peers.set(id, (p = { profile: null, pose: null, chat: new Limit(6, 8000), emote: new Limit(6, 5000), prof: new Limit(6, 10000) }));
-    return p;
+  private drop(id: string) {
+    if (this.peers.delete(id)) this.ev.onLeave(id);
+    this.secrets.delete(id);
   }
-  private send(k: string, d: any, target?: string | string[]) {
-    try {
-      const r = this.act[k]?.send(d, target ? { target } : undefined);
-      r?.catch?.(() => {});
-    } catch {
-      /* собеседник уже отключился */
+  /** ask — попросить остальных тоже представиться. */
+  private hello(ask: boolean) {
+    this.hiAt = performance.now();
+    this.send("hi", { p: this.me, ...this.pub, ask });
+    if (this.last) this.send("pos", JSON.parse(this.last));
+  }
+
+  private receive(b: Uint8Array) {
+    // очередь ограничена: лавина чужих пакетов не повесит игру
+    if (b.length < 70 || b.length > 4096 || this.queued > 200) return;
+    this.queued++;
+    this.queue = this.queue.then(() => this.handle(b)).catch(() => {}).finally(() => void this.queued--);
+  }
+  private async handle(b: Uint8Array) {
+    if (this.stop) return;
+    const sig = b.slice(0, 64);
+    const body = b.slice(64);
+    const m = JSON.parse(dec.decode(body)) as Wire;
+    if (typeof m?.i !== "string" || m.i === this.id || typeof m.n !== "number" || !Number.isFinite(m.n)) return;
+    let p = this.peers.get(m.i);
+    if (p && m.n <= p.seq) return; // повтор или копия со второго сервера
+    let key = p?.key;
+    if (!key) {
+      // незнакомец сначала представляется, а его id обязан совпасть с отпечатком ключа
+      if (m.k !== "hi" || this.peers.size >= MAX_PEERS || Math.abs(Date.now() - m.n) > 600_000 || !this.strangers.ok()) return;
+      if (typeof m.d?.v !== "string" || typeof m.d?.e !== "string" || m.d.v.length > 100 || m.d.e.length > 100) return;
+      const raw = unb64(m.d.v);
+      if ((await idOf(raw)) !== m.i) return;
+      key = await crypto.subtle.importKey("raw", raw as BufferSource, EC, false, ["verify"]);
+    }
+    if (!(await crypto.subtle.verify(SIG, key, sig as BufferSource, body as BufferSource)) || this.stop) return;
+    if (p) {
+      p.seq = m.n;
+      p.seen = performance.now();
+    }
+    switch (m.k) {
+      case "hi": {
+        const prof = !p || p.prof.ok() ? readProfile(m.d.p) : null;
+        if (!prof) return;
+        const fresh = !p;
+        const same = p && JSON.stringify(p.profile) === JSON.stringify(prof);
+        if (p) p.profile = prof;
+        else this.peers.set(m.i, (p = { profile: prof, pose: null, key, dh: m.d.e, seq: m.n, seen: performance.now(), chat: new Limit(6, 8000), emote: new Limit(6, 5000), prof: new Limit(6, 10000) }));
+        if (!same) this.ev.onJoin(m.i, prof, p.pose);
+        // новичку отвечаем с небольшим разбросом, чтобы не говорить хором
+        if ((fresh || m.d.ask) && !this.hiSoon)
+          this.hiSoon = window.setTimeout(() => {
+            this.hiSoon = 0;
+            if (!this.stop) this.hello(false);
+          }, Math.max(1500 - (performance.now() - this.hiAt), 0) + Math.random() * 500);
+        return;
+      }
+      case "bye":
+        return this.drop(m.i);
+      case "pos": {
+        const pose = readPose(m.d);
+        if (!p || !pose) return;
+        p.pose = pose;
+        return this.ev.onMove(m.i, pose);
+      }
+      case "emo":
+        if (p && EMOTES.includes(m.d) && p.emote.ok()) this.ev.onEmote(m.i, m.d);
+        return;
+      case "chat": {
+        if (!p || !p.chat.ok()) return;
+        const ch: Channel = m.d?.c === "near" || m.d?.c === "pm" ? m.d.c : "world";
+        if (ch !== "world" && !(Array.isArray(m.d.to) && m.d.to.includes(this.id))) return;
+        const text = tidy(cleanText(ch === "pm" ? await this.open(m.i, p.dh, m.d) : m.d?.t, MAX_CHAT));
+        if (text) this.ev.onChat(m.i, ch, text);
+      }
     }
   }
-  /** Раздаём своё положение 8 раз в секунду, а на месте — раз в 3 секунды. */
+
+  /* ---------- личные сообщения ---------- */
+  private secret(id: string, dh: string) {
+    let k = this.secrets.get(id);
+    if (!k) {
+      k = crypto.subtle
+        .importKey("raw", unb64(dh) as BufferSource, DH, false, [])
+        .then((pub) => crypto.subtle.deriveKey({ name: "ECDH", public: pub }, this.dh.privateKey, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]));
+      this.secrets.set(id, k);
+    }
+    return k;
+  }
+  private async open(id: string, dh: string, d: any) {
+    if (typeof d?.x !== "string" || typeof d?.iv !== "string") return "";
+    const k = await this.secret(id, dh);
+    return dec.decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(d.iv) as BufferSource }, k, unb64(d.x) as BufferSource));
+  }
+  private async whisper(id: string, text: string) {
+    const p = this.peers.get(id);
+    if (!p) return;
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    // добиваем до одной длины: по размеру шифра не видно, сколько написано
+    const x = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await this.secret(id, p.dh), enc.encode(text.padEnd(MAX_CHAT, " ")));
+    this.send("chat", { c: "pm", to: [id], iv: b64(iv), x: b64(x) });
+  }
+
+  private send(k: Kind, d: any) {
+    if (!this.id) return;
+    // номер растёт всегда: старый пакет нельзя прислать повторно
+    this.seq = Math.max(this.seq + 1, Date.now());
+    const body = enc.encode(JSON.stringify({ i: this.id, n: this.seq, k, d } satisfies Wire));
+    crypto.subtle
+      .sign(SIG, this.sign.privateKey, body as BufferSource)
+      .then((s) => {
+        const out = new Uint8Array(64 + body.length);
+        out.set(new Uint8Array(s));
+        out.set(body, 64);
+        for (const l of this.links) l.publish(out);
+      })
+      .catch(() => {});
+  }
+  /** Раздаём своё положение 4 раза в секунду, а на месте — раз в 3 секунды. */
   startPose(get: () => Pose) {
-    this.timer = window.setInterval(() => {
-      if (!this.peers.size) return;
-      const p = get();
-      const r = (v: number) => Math.round(v * 100) / 100;
-      const a = [r(p.x), r(p.y), r(p.z), r(p.yaw), r(p.speed), p.air ? 1 : 0];
-      const s = JSON.stringify(a);
-      const now = performance.now();
-      if (s === this.last && now - this.lastAt < 3000) return;
-      this.last = s;
-      this.lastAt = now;
-      this.send("pos", a);
-    }, 125);
+    this.timers.push(
+      window.setInterval(() => {
+        const p = get();
+        const r = (v: number) => Math.round(v * 100) / 100;
+        const a = [r(p.x), r(p.y), r(p.z), r(p.yaw % (Math.PI * 2)), r(p.speed), p.air ? 1 : 0];
+        const s = JSON.stringify(a);
+        const now = performance.now();
+        if (s === this.last && now - this.lastAt < 3000) return;
+        this.last = s;
+        // пока на острове никого, сеть не нагружаем
+        if (!this.peers.size && now - this.lastAt < 3000) return;
+        this.lastAt = now;
+        this.send("pos", a);
+      }, 250),
+    );
   }
   setMe(p: Profile) {
     this.me = p;
-    if (this.peers.size) this.send("prof", p);
+    if (this.id) this.hello(false);
   }
   /** false — слишком часто пишете. */
   chat(ch: Channel, text: string, to?: string[]): boolean {
     if (!this.mine.ok()) return false;
     if (to && !to.length) return true;
-    this.send("chat", { c: ch, t: text }, to);
+    if (ch === "pm") to?.forEach((id) => void this.whisper(id, text).catch(() => {}));
+    else this.send("chat", { c: ch, t: text, ...(to ? { to } : {}) });
     return true;
   }
   emote(k: Emote) {
@@ -192,14 +300,13 @@ export class WorldNet {
   }
   profile = (id: string) => this.peers.get(id)?.profile ?? null;
   leave() {
+    this.send("bye", 0);
     this.stop = true;
-    clearInterval(this.timer);
-    clearInterval(this.watch);
-    try {
-      this.room?.leave();
-    } catch {
-      /* пусто */
-    }
+    this.timers.forEach(clearInterval);
+    clearTimeout(this.hiSoon);
+    // даём прощанию уйти
+    const l = this.links;
+    setTimeout(() => l.forEach((x) => x.close()), 250);
     this.peers.clear();
     this.ev.onState("off");
   }

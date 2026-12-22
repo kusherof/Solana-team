@@ -6,7 +6,7 @@ import { Pet, Params, TxResult, now, stageOf } from "../game/model";
 import { basePet } from "../game/demo";
 import { BOTS, Friend, Msg, SocialApi, botPets, botReply, shortAddr, textOk } from "../game/social";
 import { Extras, Outfit, SHARD_CAP, skyChestReady } from "../game/extras";
-import { Avatar, Near, RELICS, World3D } from "../game/world3d";
+import { Avatar, Controls, Near, Quality, RELICS, World3D } from "../game/world3d";
 import { ZONES, ZoneId, terrainPicture } from "../game/nature";
 import { Channel, MAX_CHAT, NetState, Profile, WorldNet, cleanText, tidy } from "../game/net";
 import type { Emote } from "../game/pet3d";
@@ -44,6 +44,19 @@ const EMOTES: [Emote, string, string][] = [
 ];
 const HOMES: ZoneId[] = ["plaza", "forest", "sakura", "lake", "beach", "crystal"];
 const NEAR = 16;
+/** Настройки управления хранятся в браузере. */
+function readControls(): Controls {
+  try {
+    const v = JSON.parse(read("glimmo-controls") || "{}");
+    return {
+      quality: v.quality === "high" || v.quality === "low" ? v.quality : "auto",
+      sens: typeof v.sens === "number" ? Math.min(2, Math.max(0.4, v.sens)) : 1,
+      invert: v.invert === true,
+    };
+  } catch {
+    return { quality: "auto", sens: 1, invert: false };
+  }
+}
 const read = (k: string) => {
   try {
     return localStorage.getItem(k);
@@ -146,8 +159,8 @@ export default function World(props: Props) {
           <span>
             <b>Играть вместе с другими</b>
             <small className="muted">
-              Браузеры игроков соединяются напрямую, поэтому другим участникам технически виден ваш IP-адрес{mode === "chain" ? ", а в игре — ещё и адрес кошелька, чтобы вас могли добавить в друзья" : ""}. Без галочки остров
-              будет только вашим.
+              Игроки не видят IP-адреса друг друга: связь идёт через публичный сервер, и адрес виден только ему. Чаты «Мир» и «Рядом» открытые, личные сообщения шифруются.
+              {mode === "chain" && " Адрес вашего кошелька виден всем на острове, чтобы вас могли добавить в друзья."} Без галочки остров будет только вашим.
             </small>
           </span>
         </label>
@@ -191,6 +204,11 @@ function Island({ me, online, ex, mode, api, busy, act, onEvent, onTalk, onExit,
   const [mapOpen, setMapOpen] = useState(false);
   const [emo, setEmo] = useState(false);
   const [help, setHelp] = useState(() => !read("glimmo-world-help"));
+  const [ctl, setCtl] = useState<Controls>(readControls);
+  useEffect(() => {
+    write("glimmo-controls", JSON.stringify(ctl));
+    world.current?.setControls(ctl);
+  }, [ctl]);
   const [gain, setGain] = useState<{ text: string; key: number } | null>(null);
   const [friends, setFriends] = useState<Friend[]>([]);
   const muted = useRef(new Set<string>());
@@ -261,6 +279,7 @@ function Island({ me, online, ex, mode, api, busy, act, onEvent, onTalk, onExit,
         { mobile: touch, relicsFound: found, chestOpen: !skyChestReady(cb.current.ex), day: (Date.now() / 720000) % 1 },
       );
       world.current = w;
+      w.setControls(readControls());
       setReady(true);
       for (const r of residents) w.addNpc(r.id, { ...r.prof, name: r.bot.name }, r.zone);
       if (import.meta.env.DEV) (window as any).__world = w;
@@ -453,6 +472,10 @@ function Island({ me, online, ex, mode, api, busy, act, onEvent, onTalk, onExit,
     return () => window.removeEventListener("keydown", f);
   }, []);
 
+  const closeHelp = () => {
+    setHelp(false);
+    write("glimmo-world-help", "1");
+  };
   const count = Object.keys(people).length;
   const z = ZONES.find((k) => k.id === zone)!;
   const actLabel = near && (near.kind === "npc" || near.kind === "player" ? `Поговорить: ${near.label}` : near.label);
@@ -462,6 +485,7 @@ function Island({ me, online, ex, mode, api, busy, act, onEvent, onTalk, onExit,
   return (
     <div className={`world ${touch ? "is-touch" : ""} ${chatOpen ? "chat-on" : ""}`}>
       <div className="world-host" ref={host} />
+      {touch && <Joystick onMove={(x, y) => world.current?.setJoy(x, y)} onTap={(x, y) => world.current?.tap(x, y)} />}
       {!ready && (
         <div className="world-load" role="status">
           <span className="logo-mark">◉</span>
@@ -615,12 +639,13 @@ function Island({ me, online, ex, mode, api, busy, act, onEvent, onTalk, onExit,
               e.preventDefault();
               world.current?.jump();
             }}
+            onPointerUp={() => world.current?.jumpEnd()}
+            onPointerCancel={() => world.current?.jumpEnd()}
           >
             ⤒
           </button>
         )}
       </div>
-      {touch && <Joystick onMove={(x, y) => world.current?.setJoy(x, y)} />}
 
       {/* --- карточка игрока --- */}
       {card && sp && (
@@ -696,32 +721,55 @@ function Island({ me, online, ex, mode, api, busy, act, onEvent, onTalk, onExit,
       )}
 
       {help && ready && (
-        <div className="w-help" onClick={() => (setHelp(false), write("glimmo-world-help", "1"))}>
-          <div className="panel" role="dialog" aria-label="Управление">
+        <div className="w-help" onClick={closeHelp}>
+          <div className="panel" role="dialog" aria-label="Управление" onClick={(e) => e.stopPropagation()}>
             <h2>Как гулять</h2>
             {touch ? (
               <ul>
-                <li>🕹️ Круг слева — идти. Отведите до края, чтобы бежать</li>
-                <li>👆 Ведите пальцем по экрану — оглядеться, щипок — приблизить</li>
-                <li>⤒ Прыжок, а ещё раз в воздухе — двойной</li>
+                <li>🕹️ Ведите пальцем в левой части экрана — идти. До края круга — бежать</li>
+                <li>📍 Нажмите на землю — питомец дойдёт сам</li>
+                <li>👆 Ведите справа — оглядеться, щипок — приблизить</li>
+                <li>⤒ Держите дольше — прыжок выше, ещё раз в воздухе — двойной</li>
                 <li>🐾 Нажмите на питомца — откроется карточка игрока</li>
               </ul>
             ) : (
               <ul>
                 <li>
-                  <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> или стрелки — идти, <kbd>Shift</kbd> — бежать
+                  <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> или стрелки — идти, <kbd>Shift</kbd> — бежать. Или нажмите на землю
                 </li>
                 <li>
-                  <kbd>Пробел</kbd> — прыжок, дважды — двойной
+                  <kbd>Пробел</kbd> — прыжок: держите дольше — выше, дважды — двойной
                 </li>
-                <li>Ведите мышью с зажатой кнопкой — оглядеться, колесо — приблизить</li>
+                <li>Ведите мышью с зажатой кнопкой или <kbd>Q</kbd> <kbd>R</kbd> — оглядеться, колесо — приблизить</li>
                 <li>
                   <kbd>E</kbd> — действие, <kbd>Enter</kbd> — чат, <kbd>M</kbd> — карта, <kbd>1</kbd>–<kbd>6</kbd> — эмоции
                 </li>
+                <li>🎮 Геймпад тоже работает</li>
               </ul>
             )}
             <p className="muted small">Цели: 8 золотых Глиммов, голубые осколки и небесный сундук, который полон каждый день.</p>
-            <button className="btn btn-play" autoFocus>
+            <fieldset className="w-set">
+              <legend>Настройки</legend>
+              <label>
+                <span>Скорость камеры</span>
+                <input type="range" min={0.4} max={2} step={0.1} value={ctl.sens} onChange={(e) => setCtl({ ...ctl, sens: +e.target.value })} />
+              </label>
+              <label>
+                <span>Перевернуть камеру по вертикали</span>
+                <input type="checkbox" checked={ctl.invert} onChange={(e) => setCtl({ ...ctl, invert: e.target.checked })} />
+              </label>
+              <div>
+                <span>Картинка</span>
+                <div className="seg">
+                  {(["auto", "high", "low"] as Quality[]).map((q) => (
+                    <button key={q} type="button" className={ctl.quality === q ? "on" : ""} aria-pressed={ctl.quality === q} onClick={() => setCtl({ ...ctl, quality: q })}>
+                      {{ auto: "Авто", high: "Красиво", low: "Быстро" }[q]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </fieldset>
+            <button className="btn btn-play" autoFocus onClick={closeHelp}>
               Гулять!
             </button>
           </div>
@@ -758,42 +806,51 @@ function Lines({ items, empty, onWho }: { items: Line[]; empty: string; onWho?: 
   );
 }
 
-function Joystick({ onMove }: { onMove: (x: number, y: number) => void }) {
-  const el = useRef<HTMLDivElement>(null);
+/** Джойстик появляется там, куда лёг палец. Короткое касание уходит в мир как обычный тап. */
+function Joystick({ onMove, onTap }: { onMove: (x: number, y: number) => void; onTap: (x: number, y: number) => void }) {
   const [k, setK] = useState({ x: 0, y: 0 });
-  const id = useRef<number | null>(null);
+  const [at, setAt] = useState<{ x: number; y: number } | null>(null);
+  const start = useRef<{ id: number; x: number; y: number; t: number; moved: number } | null>(null);
+  const R = 58;
   const move = (e: React.PointerEvent) => {
-    if (id.current !== e.pointerId) return;
-    const b = el.current!.getBoundingClientRect();
-    let x = (e.clientX - b.left - b.width / 2) / (b.width / 2);
-    let y = (e.clientY - b.top - b.height / 2) / (b.height / 2);
+    const s = start.current;
+    if (!s || s.id !== e.pointerId) return;
+    let x = (e.clientX - s.x) / R;
+    let y = (e.clientY - s.y) / R;
     const l = Math.hypot(x, y);
+    s.moved = Math.max(s.moved, l * R);
     if (l > 1) (x /= l), (y /= l);
     setK({ x, y });
     onMove(l < 0.14 ? 0 : x, l < 0.14 ? 0 : -y);
   };
   const end = (e: React.PointerEvent) => {
-    if (id.current !== e.pointerId) return;
-    id.current = null;
+    const s = start.current;
+    if (!s || s.id !== e.pointerId) return;
+    start.current = null;
+    setAt(null);
     setK({ x: 0, y: 0 });
     onMove(0, 0);
+    if (e.type === "pointerup" && s.moved < 8 && performance.now() - s.t < 260) onTap(e.clientX, e.clientY);
   };
   return (
     <div
-      ref={el}
-      className="w-joy"
+      className="w-joyzone"
       aria-hidden
       onPointerDown={(e) => {
+        if (start.current) return;
         (document.activeElement as HTMLElement | null)?.blur?.();
-        id.current = e.pointerId;
+        const b = e.currentTarget.getBoundingClientRect();
+        start.current = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), moved: 0 };
         e.currentTarget.setPointerCapture(e.pointerId);
-        move(e);
+        setAt({ x: e.clientX - b.left, y: e.clientY - b.top });
       }}
       onPointerMove={move}
       onPointerUp={end}
       onPointerCancel={end}
     >
-      <i style={{ transform: `translate(${k.x * 38}px, ${k.y * 38}px)` }} />
+      <div className={`w-joy ${at ? "on" : ""} ${Math.hypot(k.x, k.y) > 0.92 ? "run" : ""}`} style={at ? { left: at.x - 63, top: at.y - 63, bottom: "auto" } : undefined}>
+        <i style={{ transform: `translate(${k.x * 38}px, ${k.y * 38}px)` }} />
+      </div>
     </div>
   );
 }

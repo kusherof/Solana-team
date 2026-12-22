@@ -60,8 +60,12 @@ export class PetStage3D {
 
     const s = this.scene;
     s.environment = envFor(this.renderer);
-    s.environmentIntensity = 0.65;
-    studioLights(s, 1024);
+    s.environmentIntensity = 0.5;
+    // солнце сбоку: на траве видна тень питомца
+    const key = studioLights(s, 2048, 0.6);
+    key.intensity = 3.2;
+    key.position.set(3.4, 4.4, 2.2);
+    key.shadow.radius = 5;
     this.islet = makeIslet({ r: 1.72, blades: 2600 });
     this.turn.add(this.islet.root);
     s.add(this.turn);

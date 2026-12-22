@@ -54,6 +54,8 @@ export type GameState = {
   sol: number; // в SOL
   params: Params;
   lastFoodClaim: number; // 0 = ещё не брал
+  /** сколько бесплатных действий ждут записи в блокчейн вместе со следующей транзакцией */
+  waiting?: number;
   totalPets: number;
   hasPlayer: boolean; // кормушка открыта только хозяевам питомцев
 };

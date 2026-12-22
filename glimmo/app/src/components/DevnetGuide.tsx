@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import type { GameState, Params, Pet } from "../game/model";
 import { fmtDuration, now } from "../game/model";
-import { WalletMultiButton } from "@solana/wallet-adapter-react-ui";
+import ConnectWallet from "./ConnectWallet";
 
 export const IS_MOBILE = typeof navigator !== "undefined" && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 const IS_IOS = typeof navigator !== "undefined" && /iPhone|iPad|iPod/i.test(navigator.userAgent);
@@ -184,13 +184,11 @@ export function DevnetGuide({ demoOnly, fullUrl, wallet, sol, eggPrice = 50_000_
       done: !!wallet,
       title: wallet ? `Кошелёк подключён · ${wallet.slice(0, 4)}…${wallet.slice(-4)}` : "Подключите кошелёк",
       body: wallet ? (
-        <p>Игра видит ваш адрес. Каждое действие будет транзакцией, Phantom попросит её подписать.</p>
+        <p>Игра видит ваш адрес. Phantom спросит подтверждение только для важного: купить яйцо, вылупить, потратить FOOD, сразиться на ставку. Бесплатная еда и игры идут без подписи.</p>
       ) : (
         <>
-          <p>Нажмите кнопку и выберите Phantom.</p>
-          <div className="row-center">
-            <WalletMultiButton />
-          </div>
+          <p>Закройте настройки Phantom, нажмите кнопку и подтвердите подключение в окне кошелька.</p>
+          <ConnectWallet />
           {!phantom && <p className="muted small">Если в списке нет Phantom, кошелёк не установлен в этом браузере (шаг выше).</p>}
         </>
       ),
@@ -226,7 +224,7 @@ export function DevnetGuide({ demoOnly, fullUrl, wallet, sol, eggPrice = 50_000_
           </>
         ) : (
           <p className="muted small">
-            После подключения здесь появится ваш адрес и кнопка «Получить 1 SOL». Или возьмите их на{" "}
+            После подключения здесь появится ваш адрес и кнопка «Получить SOL в один клик». Или возьмите их на{" "}
             <a href={FAUCET} target="_blank" rel="noreferrer">
               faucet.solana.com
             </a>
@@ -247,7 +245,7 @@ export function DevnetGuide({ demoOnly, fullUrl, wallet, sol, eggPrice = 50_000_
   return (
     <section className="view guide">
       <div className="view-head">
-        <h1>👻 Играть в devnet</h1>
+        <h1>Играть в devnet</h1>
         <p className="muted">Devnet — тестовая сеть Solana. Всё по-настоящему: транзакции, NFT, токены. Только деньги игрушечные.</p>
       </div>
       <ol className="guide-steps">
@@ -344,7 +342,7 @@ export function Journey({ state, pets, params, wallet, busy, onAirdrop, onAdopt,
       icon: "🍖",
       title: "Забрать FOOD",
       done: claimed,
-      text: `Кормушка бесплатно даёт ${params.foodPerClaim} FOOD раз в ${fmtDuration(params.foodCooldown)}. Это токен игры, он тоже лежит в вашем кошельке.`,
+      text: `Кормушка бесплатно даёт ${params.foodPerClaim} FOOD раз в ${fmtDuration(params.foodCooldown)}. Подпись не нужна: еда запишется в блокчейн вместе со следующим вашим действием.`,
       cta: (
         <button className="btn btn-food small" disabled={busy} onClick={onClaim}>
           Забрать {params.foodPerClaim} 🍖
@@ -445,7 +443,7 @@ export function TokensCard({ compact }: { compact?: boolean }) {
           <small>деньги сети Solana</small>
           <ul>
             <li>покупка яйца — 0,05 SOL уходят в казну игры</li>
-            <li>комиссия сети за каждое действие — около 0,00001 SOL</li>
+            <li>комиссия сети за подтверждённое действие — около 0,00001 SOL</li>
             <li>место в блокчейне для питомца, его NFT и дружбы с другими игроками</li>
           </ul>
           <em>В devnet SOL бесплатные: их выдаёт кран.</em>

@@ -7,6 +7,10 @@ import {
   LAMPORTS_PER_SOL,
   PublicKey,
   SYSVAR_SLOT_HASHES_PUBKEY,
+  Transaction,
+  TransactionInstruction,
+  TransactionMessage,
+  VersionedTransaction,
 } from "@solana/web3.js";
 import {
   TOKEN_2022_PROGRAM_ID,
@@ -15,7 +19,7 @@ import {
 } from "@solana/spl-token";
 import idl from "../idl/glimmo.json";
 import type { Glimmo } from "../idl/glimmo";
-import { Backend, GameState, Params, Pet, TxResult, setClockOffset } from "./model";
+import { Backend, GameState, MIN_SATIETY_TO_PLAY, PLAY_MOOD, PLAY_SATIETY_COST, PLAY_XP, Params, Pet, TxResult, addXp, now, setClockOffset, touchCare, withDecay } from "./model";
 import { DuelInfo, DuelSide, FighterRecord, NEW_RECORD, PvpApi, commitOf, loadPlan, randomSalt, savePlan } from "./pvp";
 
 export const RPC_URL: string = import.meta.env.VITE_RPC_URL || "https://api.devnet.solana.com";
@@ -100,11 +104,82 @@ export class ChainBackend implements Backend, PvpApi {
   conn: Connection;
   owner: PublicKey;
 
+  /**
+   * Бесплатные действия (кормушка и игра) не открывают Phantom. Они ждут здесь и уходят в блокчейн
+   * первыми инструкциями следующей транзакции, которую игрок и так подписывает.
+   */
+  private pending: { food: number; plays: Record<string, number> } = { food: 0, plays: {} };
+  private params: Params | null = null;
+  private pendKey: string;
+
   constructor(wallet: AnchorWallet) {
     this.conn = new Connection(RPC_URL, "confirmed");
     const provider = new AnchorProvider(this.conn, wallet, { commitment: "confirmed" });
     this.program = new Program<Glimmo>(idl as any, provider);
     this.owner = wallet.publicKey;
+    this.pendKey = `glimmo-pending-${PROGRAM_ID.toBase58().slice(0, 6)}-${this.owner.toBase58()}`;
+    try {
+      const v = JSON.parse(localStorage.getItem(this.pendKey) ?? "null");
+      if (v && typeof v.food === "number" && v.plays && typeof v.plays === "object") this.pending = v;
+    } catch {
+      /* пусто */
+    }
+  }
+  private savePending() {
+    try {
+      localStorage.setItem(this.pendKey, JSON.stringify(this.pending));
+    } catch {
+      /* пусто */
+    }
+  }
+  /** Сколько бесплатных действий ждут записи. */
+  waiting = () => (this.pending.food ? 1 : 0) + Object.keys(this.pending.plays).length;
+
+  /** Отложенные инструкции. Сначала проверяем их симуляцией, чтобы они не сорвали платное действие. */
+  private async flushIxs(): Promise<{ ixs: TransactionInstruction[]; done: () => void }> {
+    const foodAt = this.pending.food;
+    const plays = Object.keys(this.pending.plays).slice(0, 3);
+    if (!foodAt && !plays.length) return { ixs: [], done: () => {} };
+    const claim = foodAt ? [await this.claimIx()] : [];
+    const play = await Promise.all(
+      plays.map((mint) => {
+        const m = new PublicKey(mint);
+        return this.program.methods.play().accountsPartial({ owner: this.owner, config: CONFIG, pet: petPda(m), petToken: petAta(m, this.owner) }).instruction();
+      })
+    );
+    const ok = async (ixs: TransactionInstruction[]) => {
+      if (!ixs.length) return false;
+      const { blockhash } = await this.conn.getLatestBlockhash();
+      const msg = new TransactionMessage({ payerKey: this.owner, recentBlockhash: blockhash, instructions: ixs }).compileToLegacyMessage();
+      const r = await this.conn.simulateTransaction(new VersionedTransaction(msg), { sigVerify: false });
+      return !r.value.err;
+    };
+    let ixs = [...claim, ...play];
+    if (!(await ok(ixs))) {
+      const parts = await Promise.all(ixs.map((i) => ok([i])));
+      ixs = ixs.filter((_, i) => parts[i]);
+    }
+    // то, что программа не примет, больше не ждёт: иначе оно мешало бы каждой следующей транзакции
+    return {
+      ixs,
+      done: () => {
+        if (this.pending.food === foodAt) this.pending.food = 0;
+        for (const m of plays) delete this.pending.plays[m];
+        this.savePending();
+      },
+    };
+  }
+  /** Платное действие: одна подпись вместе со всем, что накопилось бесплатно. */
+  private async send(b: { transaction: () => Promise<Transaction> }): Promise<string> {
+    const { ixs, done } = await this.flushIxs();
+    const tx = new Transaction();
+    if (ixs.length) tx.add(ComputeBudgetProgram.setComputeUnitLimit({ units: 300_000 + ixs.length * 100_000 }));
+    const main = await b.transaction();
+    const own = main.instructions.filter((i) => !(ixs.length && i.programId.equals(ComputeBudgetProgram.programId)));
+    tx.add(...ixs, ...own);
+    const sig = await this.program.provider.sendAndConfirm!(tx);
+    done();
+    return sig;
   }
 
   private async run(f: () => Promise<string>): Promise<TxResult> {
@@ -135,6 +210,8 @@ export class ChainBackend implements Backend, PvpApi {
       carePeriod: p.carePeriod.toNumber(),
     };
 
+    this.params = params;
+
     // Сверяем часы с блокчейном, чтобы кнопки не загорались раньше времени
     try {
       const bt = await this.conn.getBlockTime(await this.conn.getSlot());
@@ -163,11 +240,12 @@ export class ChainBackend implements Backend, PvpApi {
       this.program.account.player.fetchNullable(playerPda(this.owner)),
     ]);
     return {
-      pets,
+      pets: pets.map((p) => (this.pending.plays[p.mint] && p.hatched ? this.played(p, this.pending.plays[p.mint], params).pet : p)),
       params,
       sol: sol / LAMPORTS_PER_SOL,
-      food: food ? Number(food.value.amount) : 0,
-      lastFoodClaim: player ? player.lastFoodClaim.toNumber() : 0,
+      food: (food ? Number(food.value.amount) : 0) + (this.pending.food ? params.foodPerClaim : 0),
+      lastFoodClaim: Math.max(this.pending.food, player ? player.lastFoodClaim.toNumber() : 0),
+      waiting: this.waiting(),
       totalPets: cfg.totalPets.toNumber(),
       hasPlayer: !!player && (player.eggsAdopted > 0 || player.petsBred > 0),
     };
@@ -179,8 +257,14 @@ export class ChainBackend implements Backend, PvpApi {
     return all.map((a) => toPet(a.publicKey, a.account)).filter((p) => p.hatched);
   }
 
-  claimFood() {
-    return this.run(() =>
+  /** Подписи не просит: FOOD начислится вместе со следующей покупкой, вылуплением или кормлением. */
+  async claimFood(): Promise<TxResult> {
+    this.pending.food = now();
+    this.savePending();
+    return { message: "запишется в блокчейн со следующим действием" };
+  }
+  private claimIx() {
+    return (
       this.program.methods
         .claimFood()
         .accountsPartial({
@@ -191,7 +275,7 @@ export class ChainBackend implements Backend, PvpApi {
           ownerFood: foodAta(this.owner),
           tokenProgram: TOKEN_PROGRAM_ID,
         })
-        .rpc()
+        .instruction()
     );
   }
 
@@ -216,7 +300,7 @@ export class ChainBackend implements Backend, PvpApi {
       const cfg = await this.program.account.config.fetch(CONFIG);
       const mint = petMintPda(cfg.totalPets.toNumber());
       try {
-        const sig = await this.program.methods
+        const sig = await this.send(this.program.methods
           .adoptEgg(name)
           .accountsPartial({
             owner: this.owner,
@@ -228,8 +312,7 @@ export class ChainBackend implements Backend, PvpApi {
             pet: petPda(mint),
             token2022Program: TOKEN_2022_PROGRAM_ID,
           })
-          .preInstructions([ComputeBudgetProgram.setComputeUnitLimit({ units: 300_000 })])
-          .rpc();
+          .preInstructions([ComputeBudgetProgram.setComputeUnitLimit({ units: 300_000 })]));
         return { sig, newPetKey: petPda(mint).toBase58() };
       } catch (e) {
         if (attempt === 0 && isIdRace(e)) continue;
@@ -246,46 +329,57 @@ export class ChainBackend implements Backend, PvpApi {
 
   hatch(pet: Pet) {
     return this.run(() =>
-      this.program.methods
+      this.send(this.program.methods
         .hatch()
         .accountsPartial({
           ...this.petAccs(pet),
           petMint: new PublicKey(pet.mint),
           slotHashes: SYSVAR_SLOT_HASHES_PUBKEY,
           token2022Program: TOKEN_2022_PROGRAM_ID,
-        })
-        .rpc()
+        }))
     );
   }
 
-  play(pet: Pet) {
-    return this.run(() => this.program.methods.play().accountsPartial(this.petAccs(pet)).rpc());
+  /** Как и кормушка, без подписи: опыт запишется вместе со следующим действием. */
+  async play(pet: Pet): Promise<TxResult> {
+    const prm = this.params;
+    if (!prm) throw new Error("Игра ещё загружается");
+    if (!pet.hatched) throw new Error("Это ещё яйцо");
+    if (withDecay(pet, prm).satiety < MIN_SATIETY_TO_PLAY) throw new Error("Питомец слишком голоден");
+    if (pet.lastPlay && now() - pet.lastPlay < prm.playCooldown) throw new Error("Питомец устал, подождите");
+    // программа засчитает одну игру за раз, вторую подряд нужно сначала записать
+    if (this.pending.plays[pet.mint]) throw new Error("Прошлая игра ещё не записана: покормите питомца, и она сохранится");
+    this.pending.plays[pet.mint] = now();
+    this.savePending();
+    return { message: `+${this.played(pet, now(), prm).gained} опыта` };
+  }
+  private played(p: Pet, at: number, prm: Params) {
+    const f = withDecay(p, prm, at);
+    return addXp(touchCare({ ...f, lastPlay: at, satiety: f.satiety - PLAY_SATIETY_COST, mood: Math.min(100, f.mood + PLAY_MOOD), timesPlayed: f.timesPlayed + 1 }, prm, at), PLAY_XP, prm);
   }
 
   feed(pet: Pet, amount: number) {
     return this.run(() =>
-      this.program.methods
+      this.send(this.program.methods
         .feed(amount)
         .accountsPartial({
           ...this.petAccs(pet),
           foodMint: FOOD,
           ownerFood: foodAta(this.owner),
           tokenProgram: TOKEN_PROGRAM_ID,
-        })
-        .rpc()
+        }))
     );
   }
 
   rename(pet: Pet, name: string) {
     return this.run(() =>
-      this.program.methods
+      this.send(this.program.methods
         .rename(name)
         .accountsPartial({
           ...this.petAccs(pet),
           petMint: new PublicKey(pet.mint),
           token2022Program: TOKEN_2022_PROGRAM_ID,
-        })
-        .rpc()
+        }))
     );
   }
 
@@ -296,7 +390,7 @@ export class ChainBackend implements Backend, PvpApi {
       const cfg = await this.program.account.config.fetch(CONFIG);
       const childMint = petMintPda(cfg.totalPets.toNumber());
       try {
-        const sig = await this.program.methods
+        const sig = await this.send(this.program.methods
           .breed(name)
           .accountsPartial({
             owner: this.owner,
@@ -315,8 +409,7 @@ export class ChainBackend implements Backend, PvpApi {
             tokenProgram: TOKEN_PROGRAM_ID,
             token2022Program: TOKEN_2022_PROGRAM_ID,
           })
-          .preInstructions([ComputeBudgetProgram.setComputeUnitLimit({ units: 300_000 })])
-          .rpc();
+          .preInstructions([ComputeBudgetProgram.setComputeUnitLimit({ units: 300_000 })]));
         return { sig, newPetKey: petPda(childMint).toBase58() };
       } catch (e) {
         if (attempt === 0 && isIdRace(e)) continue;
@@ -383,7 +476,7 @@ export class ChainBackend implements Backend, PvpApi {
     const commit = await commitOf(moves, salt, this.owner.toBytes());
     const pa = this.petAccs(pet);
     return this.run(() =>
-      this.program.methods
+      this.send(this.program.methods
         .createDuel(new BN(id), new BN(stake), commit, new BN(REVEAL_SECONDS))
         .accountsPartial({
           challenger: this.owner,
@@ -396,8 +489,7 @@ export class ChainBackend implements Backend, PvpApi {
           foodMint: FOOD,
           challengerFood: foodAta(this.owner),
           tokenProgram: TOKEN_PROGRAM_ID,
-        })
-        .rpc()
+        }))
     );
   }
 
@@ -408,7 +500,7 @@ export class ChainBackend implements Backend, PvpApi {
     const commit = await commitOf(moves, salt, this.owner.toBytes());
     const pa = this.petAccs(pet);
     return this.run(() =>
-      this.program.methods
+      this.send(this.program.methods
         .joinDuel(commit)
         .accountsPartial({
           opponent: this.owner,
@@ -421,8 +513,7 @@ export class ChainBackend implements Backend, PvpApi {
           escrow: escrowPda(duel),
           opponentFood: foodAta(this.owner),
           tokenProgram: TOKEN_PROGRAM_ID,
-        })
-        .rpc()
+        }))
     );
   }
 
