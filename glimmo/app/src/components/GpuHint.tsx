@@ -24,7 +24,7 @@ export default function GpuHint() {
   const [on, setOn] = useState(() => {
     try {
       const k = gpuKind();
-      return WIN && localStorage.getItem(KEY) !== "1" && (k === "soft" || (k === "built" && savedLevel() > 0));
+      return WIN && localStorage.getItem(KEY) !== "1" && (k === "soft" || (k === "built" && savedLevel() > 2));
     } catch {
       return false;
     }

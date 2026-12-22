@@ -9,7 +9,7 @@ import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { Emote, Pet3D, buildPet3D } from "./pet3d";
 import { Outfit } from "./extras";
-import { Governor } from "./perf";
+import { Governor, Pace, fitRatio, resting } from "./perf";
 import { envFor, resizeShadow, warmUp } from "./studio";
 import { IslandLife, LifeEvents, Weather } from "./life";
 import {
@@ -63,14 +63,14 @@ const GRADE = {
   vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
   fragmentShader: `varying vec2 vUv; uniform sampler2D tDiffuse; uniform vec2 uS; uniform float uK; uniform vec3 uC;
     float ign(vec2 p){ return fract(52.9829189*fract(dot(p, vec2(0.06711056,0.00583715)))); }
-    void main(){ vec4 t = texture2D(tDiffuse, vUv); vec3 c = t.rgb;
+    void main(){ vec4 t = texture2D(tDiffuse, vUv); vec3 c = clamp(t.rgb, 0.0, 24.0);
       if(uK > 0.01){ vec2 d = (uS-vUv)/16.0*0.85; vec2 p = vUv + d*ign(gl_FragCoord.xy); float s = 0.0, w = 1.0;
-        for(int i=0;i<16;i++){ vec3 q = texture2D(tDiffuse, clamp(p,0.001,0.999)).rgb; s += smoothstep(0.85,1.5,dot(q,vec3(0.3,0.5,0.2)))*w; w *= 0.93; p += d; }
+        for(int i=0;i<16;i++){ vec3 q = clamp(texture2D(tDiffuse, clamp(p,0.001,0.999)).rgb, 0.0, 24.0); s += smoothstep(0.85,1.5,dot(q,vec3(0.3,0.5,0.2)))*w; w *= 0.93; p += d; }
         c += uC*s*0.045*uK; }
       float l = dot(c, vec3(0.3,0.55,0.15)); c = mix(vec3(l), c, 1.08);
       c *= mix(vec3(0.95,0.96,1.06), vec3(1.03,1.01,0.96), smoothstep(0.05,0.7,l));
       vec2 q = vUv-0.5; c *= 1.0-dot(q,q)*0.42;
-      gl_FragColor = vec4(c, t.a); }`,
+      gl_FragColor = vec4(c, 1.0); }`,
 };
 
 /** Где спрятаны золотые Глиммы. */
@@ -171,6 +171,7 @@ export class World3D {
   private chestOpen = false;
   private gov = new Governor((l) => this.ease(l));
   private level = this.gov.level;
+  private pace = new Pace();
   private frameN = 0;
   private dead = false;
   private frustum = new THREE.Frustum();
@@ -248,6 +249,9 @@ export class World3D {
       this.composer = new EffectComposer(r, rt);
       this.composer.addPass(new RenderPass(s, this.camera));
       this.bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.35, 0.6, 0.92);
+      // одна сломанная точка (деление на ноль на некоторых видеокартах) размывалась бы свечением в чёрный квадрат
+      const hp = this.bloom.materialHighPassFilter;
+      hp.fragmentShader = hp.fragmentShader.replace("texture2D( tDiffuse, vUv )", "clamp(texture2D( tDiffuse, vUv ), 0.0, 24.0)");
       this.composer.addPass(this.bloom);
       this.composer.addPass((this.grade = new ShaderPass(GRADE)));
       this.composer.addPass(new OutputPass());
@@ -291,8 +295,9 @@ export class World3D {
   }
 
   private ratio() {
-    const top = this.mobile ? 1.5 : this.ctl.quality === "high" ? 2 : 1.5;
-    return Math.min(devicePixelRatio || 1, top) * [1, 1, 0.85, 0.7, 0.55][this.level];
+    const high = this.ctl.quality === "high";
+    const top = this.mobile ? 1.5 : high ? 2 : 1.5;
+    return fitRatio(this.host.clientWidth, this.host.clientHeight, top, high ? 4 : 2.1) * [1, 1, 0.9, 0.8, 0.66][this.level];
   }
   /** Ступени упрощения: сначала незаметное (трава вдали, сглаживание), потом лучи и свечение, в конце чёткость. */
   private ease(l: number) {
@@ -300,9 +305,12 @@ export class World3D {
     if (this.bloom) this.bloom.enabled = l < 3;
     if (this.grade) this.grade.enabled = l < 4;
     const g = this.grass.mesh.geometry as THREE.InstancedBufferGeometry;
-    g.instanceCount = Math.round(g.getAttribute("off").count * [1, 0.6, 0.42, 0.28, 0.16][l]);
+    // травы меньше, но рядом с питомцем она такая же густая: сжимается только круг, где она растёт
+    const k = [1, 0.84, 0.72, 0.6, 0.48][l];
+    g.instanceCount = Math.round(g.getAttribute("off").count * k * k);
+    this.grass.u.uSpan.value = k;
     resizeShadow(this.sun, l < 2 ? (this.mobile ? 1536 : 2048) : 1024);
-    this.renderer.shadowMap.autoUpdate = l < 1;
+    this.renderer.shadowMap.autoUpdate = false;
     this.renderer.shadowMap.needsUpdate = true;
     for (const t of this.composer ? [this.composer.renderTarget1, this.composer.renderTarget2] : []) {
       const n = l < 1 ? 4 : 2;
@@ -1366,16 +1374,21 @@ export class World3D {
       this.last = now;
       return;
     }
+    const auto = this.ctl.quality === "auto";
+    // игрок отошёл, открыл меню или другое окно: мир живёт дальше, но рисуется реже
+    const calm = !this.goal && (this.paused || (!this.keys.size && !this.joy.x && !this.joy.y && resting(now)));
+    if (!this.pace.tick(now, calm ? 30 : auto ? this.gov.fps : 60)) return;
     const raw = (now - (this.last || now)) / 1000;
     this.last = now;
     this.step(Math.min(0.05, raw));
     this.render();
     // если устройство не тянет, упрощаем картинку, а не плавность
-    if (raw > 3) this.gov.rest();
-    else if (raw && this.ctl.quality === "auto") this.gov.frame(raw);
+    if (raw > 3 || calm) this.gov.rest();
+    else if (raw && auto) this.gov.frame(raw, this.pace.hz);
   };
   render() {
-    if (this.level) this.renderer.shadowMap.needsUpdate = ++this.frameN % 2 === 0;
+    // карта теней обновляется через кадр; когда кадров мало, то каждый
+    this.renderer.shadowMap.needsUpdate = ++this.frameN % 2 === 0 || this.pace.hz < 40;
     if (this.composer) this.composer.render();
     else this.renderer.render(this.scene, this.camera);
   }
