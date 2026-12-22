@@ -995,6 +995,11 @@ a.btn-breed, a.btn-feed { color: #00121f; }
 .gate-online input { width: 22px; height: 22px; accent-color: var(--violet); flex: none; margin-top: 2px; }
 .gate-online span { display: grid; gap: 2px; }
 .gate-online small { line-height: 1.45; }
+.gate-proof { display: grid; gap: 8px; justify-items: start; margin-top: 12px; padding: 12px 14px; border-radius: 16px; background: rgba(255, 255, 255, 0.07); }
+.gate-proof.ok b { color: #8ff0b6; }
+.gate-proof small { line-height: 1.45; }
+.gate-proof label { display: flex; gap: 10px; align-items: center; cursor: pointer; }
+.gate-proof input { width: 20px; height: 20px; accent-color: var(--violet); flex: none; }
 
 body.in-world { overflow: hidden; }
 .world { position: fixed; inset: 0; z-index: 45; background: #2a1d5c; overflow: hidden; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
@@ -1073,6 +1078,11 @@ body.in-world { overflow: hidden; }
 .w-lines p button { border: 0; background: none; padding: 0; font-weight: 800; color: var(--cyan); cursor: pointer; }
 .w-lines p.mine button { color: #ff9ae2; cursor: default; }
 .w-lines em, .w-card em { font-style: normal; font-size: 11px; font-weight: 700; margin-left: 5px; padding: 1px 6px; border-radius: 999px; background: rgba(255, 207, 90, 0.22); color: var(--amber); }
+.w-lines em.ok, .w-card em.ok { background: rgba(120, 240, 170, 0.2); color: #8ff0b6; }
+.w-lines .w-bait { padding: 8px 10px; border-radius: 12px; background: rgba(255, 170, 60, 0.18); color: #ffd79a; line-height: 1.4; }
+.w-set .w-blocks { align-items: flex-start; }
+.w-blocks > div { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.w-blocks button { min-height: 32px; padding: 4px 10px; border: 0; border-radius: 999px; background: rgba(255, 107, 139, 0.2); color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
 .w-conv { display: block; width: 100%; text-align: left; padding: 9px 10px; border: 0; border-radius: 12px; background: rgba(255, 255, 255, 0.07); font-weight: 800; cursor: pointer; }
 .w-conv small { display: block; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dot-on { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--lime); }
@@ -1081,6 +1091,17 @@ body.in-world { overflow: hidden; }
 .w-chat input { flex: 1; min-width: 0; padding: 10px 12px; border-radius: 13px; border: 1px solid rgba(255, 255, 255, 0.2); background: rgba(0, 0, 0, 0.35); color: #fff; font: inherit; font-size: 16px; }
 .w-chat-btn i { position: absolute; top: -6px; right: -6px; min-width: 20px; padding: 0 5px; border-radius: 999px; font: 800 12px/20px Manrope, sans-serif; background: var(--pink); color: #2a0a24; }
 .w-x { border: 0; background: none; font-size: 16px; font-weight: 800; color: #d8d0ff; padding: 6px 10px; cursor: pointer; }
+.w-act.bite { background: linear-gradient(#ff8a5a, #ff4d6e); animation: bite 0.18s infinite alternate; }
+@keyframes bite { to { transform: translateX(-50%) scale(1.07) rotate(1.5deg); } }
+.w-run { position: absolute; left: 50%; top: calc(70px + env(safe-area-inset-top)); transform: translateX(-50%); z-index: 3; display: flex; gap: 6px; align-items: baseline; padding: 8px 8px 8px 18px; border-radius: 999px; background: rgba(24, 14, 64, 0.86); white-space: nowrap; font-weight: 700; }
+.w-run b { font-family: Unbounded, sans-serif; font-size: 22px; color: var(--amber); font-variant-numeric: tabular-nums; min-width: 58px; text-align: right; }
+.w-run button { width: 32px; height: 32px; align-self: center; border: 0; border-radius: 50%; background: rgba(255, 255, 255, 0.14); color: inherit; cursor: pointer; }
+.w-fish { position: absolute; left: 50%; top: 24%; transform: translateX(-50%); z-index: 4; display: grid; justify-items: center; gap: 2px; padding: 14px 26px 16px; border-radius: 24px; background: rgba(24, 14, 64, 0.92); text-align: center; animation: fishIn 0.45s cubic-bezier(0.3, 1.6, 0.5, 1); }
+.w-fish i { font-style: normal; font-size: 58px; line-height: 1.1; }
+.w-fish b { font-size: 19px; }
+.w-fish span { color: var(--amber); font-weight: 700; font-size: 14px; }
+@keyframes fishIn { from { transform: translateX(-50%) scale(0.4); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .w-act.bite, .w-fish { animation: none; } }
 .w-card { position: absolute; left: 50%; bottom: calc(20px + var(--sb)); transform: translateX(-50%); z-index: 4; width: min(460px, 94vw); display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 14px; align-items: center; background: rgba(24, 14, 64, 0.94); }
 .w-card > .w-x { position: absolute; top: 6px; right: 6px; }
 .w-card-info { display: grid; gap: 2px; padding-right: 26px; }

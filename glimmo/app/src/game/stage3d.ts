@@ -73,6 +73,7 @@ export class PetStage3D {
 
     // управление
     el.style.touchAction = opts.zoom ? "none" : "pan-y";
+    window.addEventListener("pointermove", this.onMouse, { passive: true });
     el.addEventListener("pointerdown", this.onDown);
     el.addEventListener("pointermove", this.onMove);
     el.addEventListener("pointerup", this.onUp);
@@ -196,6 +197,24 @@ export class PetStage3D {
     this.fps = { n: 0, t: now };
   }
 
+  /** Питомец следит глазами за мышкой рядом со сценой. */
+  private mouse = { x: 0, y: 0, t: -1e9 };
+  private onMouse = (e: PointerEvent) => {
+    if (e.pointerType === "mouse") this.mouse = { x: e.clientX, y: e.clientY, t: performance.now() };
+  };
+  private gaze(now: number): [number, number] | null {
+    if (now - this.mouse.t > 2500 || this.pointers.size) return null;
+    const b = this.host.getBoundingClientRect();
+    const x = (this.mouse.x - b.left - b.width / 2) / b.height;
+    const y = (this.mouse.y - b.top - b.height * 0.45) / b.height;
+    if (Math.hypot(x, y) > 1.6) return null;
+    const a = Math.atan2(Math.sin(this.yaw), Math.cos(this.yaw));
+    return Math.abs(a) > 1.2 ? null : [Math.max(-0.9, Math.min(0.9, x * 1.1)) - a, Math.max(-0.35, Math.min(0.35, -y * 0.7))];
+  }
+  talk(text: string) {
+    this.pet?.talk(Math.min(3.5, 0.5 + text.length * 0.05));
+  }
+
   private loop = () => {
     this.raf = requestAnimationFrame(this.loop);
     if (!this.visible || document.hidden || !this.pet) {
@@ -250,7 +269,7 @@ export class PetStage3D {
     p.root.position.y = y;
     p.root.rotation.set(rx, ry, 0);
     p.root.scale.set(base * sx, base * sy, base * sx);
-    p.update({ t, dt: Math.min(0.05, (now - (this.last || now)) / 1000), sleepy: this.sleepy });
+    p.update({ t, dt: Math.min(0.05, (now - (this.last || now)) / 1000), sleepy: this.sleepy, look: this.gaze(now) });
     this.last = now;
     this.islet.update(t);
 
@@ -267,6 +286,7 @@ export class PetStage3D {
     this.ro.disconnect();
     this.io.disconnect();
     const el = this.renderer.domElement;
+    window.removeEventListener("pointermove", this.onMouse);
     el.removeEventListener("pointerdown", this.onDown);
     el.removeEventListener("pointermove", this.onMove);
     el.removeEventListener("pointerup", this.onUp);

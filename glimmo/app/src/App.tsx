@@ -989,7 +989,7 @@ export default function App() {
                   )}
                   {pet.hatched && is3D ? (
                     <div className="pet-holder pet-holder-3d">
-                      <Pet3DView dna={pet.dna} stage={stage} form={pet.form} outfit={outfitOf(pet.key)} sleepy={pet.mood < 25} onTap={pat} reaction={r3d} label={`${pet.name}: нажмите, чтобы погладить`} />
+                      <Pet3DView dna={pet.dna} stage={stage} form={pet.form} outfit={outfitOf(pet.key)} sleepy={pet.mood < 25} onTap={pat} reaction={r3d} say={say} label={`${pet.name}: нажмите, чтобы погладить`} />
                     </div>
                   ) : (
                     <button className={`pet-holder ${!pet.hatched ? "is-egg" : ""}`} onClick={pat} disabled={!pet.hatched} aria-label={pet.hatched ? `Погладить ${pet.name}` : "Яйцо"}>

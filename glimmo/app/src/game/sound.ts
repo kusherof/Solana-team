@@ -53,6 +53,11 @@ export const sfx = {
   win: () => (buzz([50, 50, 50, 50, 150]), [523, 659, 784, 1046, 1318].forEach((f, i) => tone(f, 0.24, "triangle", i * 0.09, 0.12))),
   lose: () => [392, 330, 262].forEach((f, i) => tone(f, 0.3, "triangle", i * 0.14, 0.1)),
   pat: () => tone(880 + Math.random() * 200, 0.07, "sine", 0, 0.08),
+  /** Нота музыкальной плитки. */
+  note: (f: number, vol = 0.12) => (tone(f, 0.7, "sine", 0, vol), tone(f * 2, 0.35, "triangle", 0, vol * 0.3)),
+  boing: () => [180, 260, 380, 520].forEach((f, i) => tone(f, 0.1, "sine", i * 0.035, 0.11)),
+  kick: () => tone(190, 0.1, "triangle", 0, 0.12),
+  bite: () => (buzz([40, 30, 40]), [1200, 1500].forEach((f, i) => tone(f, 0.08, "square", i * 0.09, 0.05))),
   coin: () => {
     tone(988, 0.08, "square", 0, 0.05);
     tone(1319, 0.2, "square", 0.08, 0.05);

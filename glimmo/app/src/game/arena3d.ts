@@ -226,7 +226,7 @@ export class Arena3D {
     this.units.forEach((u, i) => {
       if (u.ko) return;
       u.pet.root.position.y = 0.2 + (u.cheer ? Math.abs(Math.sin(t * 6 + i)) * 0.5 : 0);
-      u.pet.update({ t: t + i * 1.7, dt });
+      u.pet.update({ t: t + i * 1.7, dt, busy: true });
     });
     this.shared.uTime.value = t;
     this.islets.forEach((q, i) => {

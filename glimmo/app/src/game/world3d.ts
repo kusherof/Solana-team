@@ -10,15 +10,16 @@ import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { Emote, Pet3D, buildPet3D } from "./pet3d";
 import { Outfit } from "./extras";
 import { envFor } from "./studio";
+import { IslandLife, LifeEvents, Weather } from "./life";
 import {
   Daylight, GLNOISE, SIZE, SKY, Shared, Spot, TREES, Terrain, ZONES, ZoneId, branch, crystalGeo, daylight, flowerGeo, glowInstanced, leafMaterial, makeGrass, makeMotes, makeShared,
   makeSky, makeWater, mushroomCapMap, mushroomGeo, noise, pathDist, rng, rockGeo, scatter, sstep,
 } from "./nature";
 
 export type Avatar = { name: string; dna: number[]; stage: number; form: number; outfit?: Outfit };
-export type NearKind = "player" | "portal" | "chest" | "fire" | "shop" | "npc";
+export type NearKind = "player" | "portal" | "chest" | "fire" | "shop" | "npc" | "fish" | "race";
 export type Near = { kind: NearKind; id: string; label: string } | null;
-export type WorldEvents = {
+export type WorldEvents = LifeEvents & {
   onZone: (z: ZoneId) => void;
   onShard: () => void;
   onRelic: (id: number) => void;
@@ -47,7 +48,7 @@ type Unit = {
   base: number;
   sqv: number;
   wasAir: boolean;
-  lastYaw: number;
+  lastYaw: number; lastY: number; vy: number; wet: number; look: [number, number] | null; lookAt: number;
   step: number;
 };
 export type Quality = "auto" | "high" | "low";
@@ -168,6 +169,7 @@ export class World3D {
   private fps = { n: 0, t: 0, bad: 0, scale: 1 };
   private mobile: boolean;
   private paused = false;
+  life!: IslandLife;
   private ro: ResizeObserver;
   private sfxPoof: { m: THREE.Points; t0: number }[] = [];
   /** 0..1 — время суток; null — идёт само */
@@ -216,6 +218,20 @@ export class World3D {
     this.treasures(opts.relicsFound);
     this.groundAo();
     this.makeFx();
+    this.life = new IslandLife(
+      {
+        scene: s,
+        ter: this.ter,
+        sh: this.sh,
+        mobile: opts.mobile,
+        solid: (x, z, k, top) => this.solid(x, z, k, top),
+        blocked: (x, z, y, k) => this.blocked(x, z, y, k),
+        puff: (x, y, z, n, k) => this.puff(x, y, z, n, k),
+        poof: (x, y, z, k) => this.poof(x, y, z, k),
+      },
+      ev,
+    );
+    this.spots.push(...this.life.spots);
 
     this.me = this.spawn("me", me, "me", { x: SPAWN.x, z: SPAWN.z, yaw: Math.PI });
     this.yaw = 0;
@@ -281,7 +297,7 @@ export class World3D {
   private makeFx() {
     // пыль из-под лап и брызги: один набор комочков на всё
     const g = new THREE.IcosahedronGeometry(1, 2);
-    const pm = new THREE.MeshStandardMaterial({ roughness: 1, transparent: true, opacity: 0.5, depthWrite: false });
+    const pm = new THREE.MeshStandardMaterial({ roughness: 1, emissive: 0x3a4048, transparent: true, opacity: 0.5, depthWrite: false });
     // к краю пыль прозрачная, поэтому выглядит облачком, а не шариком
     pm.onBeforeCompile = (s) => {
       s.fragmentShader = s.fragmentShader.replace("#include <opaque_fragment>", "float soft = abs(dot(normalize(vNormal), normalize(vViewPosition))); diffuseColor.a *= soft*soft*soft;\n#include <opaque_fragment>");
@@ -298,13 +314,15 @@ export class World3D {
     this.scene.add(this.puffs, this.marker);
   }
   private puff(x: number, y: number, z: number, n: number, power: number) {
-    const sea = this.ter.at(x, z) < -0.05 && y < 0.25;
+    const sea = (this.ter.at(x, z) < -0.05 || Math.hypot(x, z) > 120) && y < 0.5;
+    // большая волна от кита — большие брызги
+    const big = power > 3 ? power * 1.5 : 1;
     const path = pathDist(x, z) < 2.2 || Math.hypot(x, z) < 16;
     const c = new THREE.Color(sea ? 0xe6fbff : path ? 0xe2cdb0 : this.ter.at(x, z) < 1.6 ? 0xf0dcb4 : 0xcfe0a8);
     for (let i = 0; i < n; i++) {
       const a = Math.random() * 6.28;
       const k = (this.puffI = (this.puffI + 1) % 64);
-      this.puffList[k] = { x: x + Math.cos(a) * 0.15, y: (sea ? 0 : y) + 0.06, z: z + Math.sin(a) * 0.15, vx: Math.cos(a) * power, vy: (sea ? 2.6 : 0.7) * (0.5 + Math.random() * 0.7), vz: Math.sin(a) * power, t: 0, life: 0.4 + Math.random() * 0.3, s: (sea ? 0.05 : 0.085) * (0.7 + Math.random() * 0.8) };
+      this.puffList[k] = { x: x + Math.cos(a) * 0.15, y: (sea ? 0 : y) + 0.06, z: z + Math.sin(a) * 0.15, vx: Math.cos(a) * power, vy: (sea ? 2.6 : 0.7) * (big > 1 ? 2.6 : 1) * (0.5 + Math.random() * 0.7), vz: Math.sin(a) * power, t: 0, life: (0.4 + Math.random() * 0.3) * (big > 1 ? 2.4 : 1), s: big * (sea ? 0.05 : 0.085) * (0.7 + Math.random() * 0.8) };
       this.puffs.setColorAt(k, c);
     }
     if (this.puffs.instanceColor) this.puffs.instanceColor.needsUpdate = true;
@@ -933,7 +951,7 @@ export class World3D {
     bubble.hidden = true;
     this.overlay.append(tag, bubble);
     const pose: Pose = { x: at.x, y, z: at.z, yaw: at.yaw ?? 0, speed: 0, air: false };
-    const u: Unit = { id, pet, g, pose, to: { ...pose }, tag, bubble, bubbleTill: 0, kind, shadow, nv: { x: 0, z: 0, t: 0 }, base: pet.root.scale.x, sq: 0, sqv: 0, wasAir: false, lastYaw: pose.yaw, step: 0 };
+    const u: Unit = { id, pet, g, pose, to: { ...pose }, tag, bubble, bubbleTill: 0, kind, shadow, nv: { x: 0, z: 0, t: 0 }, base: pet.root.scale.x, sq: 0, sqv: 0, wasAir: false, lastYaw: pose.yaw, step: 0, lastY: y, vy: 0, wet: 0, look: null, lookAt: 0 };
     this.units.set(id, u);
     return u;
   }
@@ -998,6 +1016,7 @@ export class World3D {
     if (!u) return;
     u.bubble.textContent = text;
     u.bubble.hidden = false;
+    u.pet.talk(Math.min(4, 0.6 + text.length * 0.055));
     u.bubbleTill = this.T + 3 + Math.min(5, text.length * 0.07);
   }
   emote(id: string, k: Emote) {
@@ -1013,6 +1032,27 @@ export class World3D {
     const p = this.me.pose;
     u.to.yaw = Math.atan2(p.x - u.pose.x, p.z - u.pose.z);
     if (u.walk) Object.assign(u.walk, { wait: 6, tx: u.pose.x, tz: u.pose.z });
+  }
+  /** На кого смотрит питомец: на собеседника рядом, если тот не за спиной. */
+  private watch(u: Unit): [number, number] | null {
+    const q = u.pose;
+    if (q.speed > 1.2) return null;
+    let best = u.kind === "me" ? 4.2 : 6;
+    let r: [number, number] | null = null;
+    for (const o of this.units.values()) {
+      if (o === u) continue;
+      const dx = o.pose.x - q.x;
+      const dz = o.pose.z - q.z;
+      // хозяин и игроки интереснее соседей
+      const d = Math.hypot(dx, dz) * (o.kind === "me" ? 0.7 : 1);
+      if (d > best || d < 0.3) continue;
+      let a = Math.atan2(dx, dz) - q.yaw;
+      a = Math.atan2(Math.sin(a), Math.cos(a));
+      if (Math.abs(a) > 1.7) continue;
+      best = d;
+      r = [a, Math.atan2(o.pose.y + o.pet.height * 0.6 - q.y - u.pet.height * 0.6, Math.max(0.8, Math.hypot(dx, dz)))];
+    }
+    return r;
   }
   greet(id: string) {
     const u = this.units.get(id);
@@ -1030,10 +1070,13 @@ export class World3D {
   map(): { id: string; x: number; z: number; kind: Unit["kind"]; yaw: number }[] {
     return [...this.units.values()].map((u) => ({ id: u.id, x: u.pose.x, z: u.pose.z, kind: u.kind, yaw: u.pose.yaw }));
   }
+  raceSpot = () => this.life.target();
   relicSpots = () => this.relics.map((r) => ({ id: r.id, x: r.x, z: r.z }));
   cameraYaw = () => this.yaw;
   teleport(id: ZoneId) {
     const z = ZONES.find((k) => k.id === id)!;
+    // срезать забег по карте нельзя
+    this.life.stopRace();
     const p = this.me.pose;
     this.poof(p.x, p.y + 0.6, p.z, 0x5ef2ff);
     const spot: Record<ZoneId, [number, number]> = { plaza: [SPAWN.x, SPAWN.z], forest: [-46, -14], crystal: [44, -40], lake: [32, 27], sakura: [-34, 38], sky: [8, -60], beach: [4, 84] };
@@ -1099,6 +1142,7 @@ export class World3D {
     if (this.vy > 4.5) this.vy = 4.5;
   }
   act() {
+    if (this.life.isFishing) return this.life.hook();
     if (this.near) this.ev.onAct(this.near);
   }
   setPaused(v: boolean) {
@@ -1174,6 +1218,14 @@ export class World3D {
       this.drag = null;
     }
   };
+  /** Встать у края причала и закинуть удочку. */
+  fish() {
+    if (!this.grounded || this.life.isFishing) return;
+    this.vx = this.vz = 0;
+    this.goal = null;
+    this.life.startFishing(this.me.g, this.me.pose);
+    this.yaw = this.me.pose.yaw + Math.PI + 0.55;
+  }
   /** Нажатие на игрока или жителя открывает его карточку. */
   tap(x: number, y: number) {
     const b = this.renderer.domElement.getBoundingClientRect();
@@ -1186,7 +1238,8 @@ export class World3D {
       const d = Math.hypot(((v.x + 1) / 2) * b.width + b.left - x, ((1 - v.y) / 2) * b.height + b.top - y);
       if (d < 60 && this.distTo(u.id) < 25 && (!best || d < best.d)) best = { u, d };
     }
-    if (best) this.ev.onAct({ kind: best.u.kind as NearKind, id: best.u.id, label: "" });
+    if (this.life.isFishing) this.life.hook();
+    else if (best) this.ev.onAct({ kind: best.u.kind as NearKind, id: best.u.id, label: "" });
     else this.walkTo(((x - b.left) / b.width) * 2 - 1, 1 - ((y - b.top) / b.height) * 2);
   }
   /** Нажатие на землю: питомец сам идёт туда. */
@@ -1222,6 +1275,7 @@ export class World3D {
     const px = h * this.ratio() * 0.0022;
     this.flies.u.uPx.value = px * 1.0;
     this.petals.u.uPx.value = px * 0.6;
+    this.life?.setPx(px);
   }
 
   /* ---------- кадр ---------- */
@@ -1309,6 +1363,7 @@ export class World3D {
     this.vx += (Math.sin(dir) * want - this.vx) * ac;
     this.vz += (Math.cos(dir) * want - this.vz) * ac;
     const v0 = Math.hypot(this.vx, this.vz);
+    if (v0 > 0.8 || !this.grounded) this.life.stopFishing();
     if (v0 > 0.08) {
       let d = dir - p.yaw;
       d = Math.atan2(Math.sin(d), Math.cos(d));
@@ -1345,7 +1400,13 @@ export class World3D {
       this.vy = 0;
       this.grounded = true;
       this.jumps = 0;
-      if (T - this.jumpAsked < 0.13) (this.jumpAsked = -9), this.jump();
+      const up = this.life.bounce(p);
+      if (up) {
+        this.vy = up;
+        this.jumps = 1;
+        this.grounded = false;
+        me.sqv = 9;
+      } else if (T - this.jumpAsked < 0.13) (this.jumpAsked = -9), this.jump();
     } else {
       if (this.grounded) (this.jumps = 1), (this.leftGround = T);
       this.grounded = false;
@@ -1354,7 +1415,7 @@ export class World3D {
     p.air = !this.grounded && p.y - g > 0.25;
 
     // постоял без дела — занялся собой
-    this.idle = v0 > 0.2 || !this.grounded ? 0 : this.idle + dt;
+    this.idle = v0 > 0.2 || !this.grounded || this.life.isFishing ? 0 : this.idle + dt;
     if (this.idle > 11) {
       this.idle = -6;
       this.me.pet.emote((["sit", "spin", "dance"] as Emote[])[Math.floor(Math.random() * 3)]);
@@ -1377,8 +1438,11 @@ export class World3D {
       } else this.wander(u, dt);
     }
 
+    /* погода, живность, занятия */
+    this.life.step(T, dt, p, { x: this.vx, z: this.vz }, this.units.values());
+
     /* свет и время суток */
-    const day = daylight(this.dayTime());
+    const day = this.cloudy(daylight(this.dayTime()), this.life.weather);
     this.applyDay(day, T);
 
     /* камера */
@@ -1441,7 +1505,9 @@ export class World3D {
       u.g.visible = far < 90;
       if (u.g.visible) {
         const dy = Math.atan2(Math.sin(q.yaw - u.lastYaw), Math.cos(q.yaw - u.lastYaw));
-        u.pet.update({ t: T, dt, speed: q.speed, air: q.air, turn: dt > 0 ? dy / dt / 4.5 : 0 });
+        if (dt > 0) u.vy += (Math.max(-14, Math.min(14, (q.y - u.lastY) / dt)) - u.vy) * Math.min(1, dt * 30);
+        if (T > u.lookAt) (u.lookAt = T + 0.12), (u.look = this.watch(u));
+        u.pet.update({ t: T, dt, speed: q.speed, air: q.air, turn: dt > 0 ? dy / dt / 4.5 : 0, vy: q.air ? u.vy : 0, look: u.look });
         if (u.wasAir && !q.air) {
           u.sqv -= 6.5;
           if (far < 30) this.puff(q.x, q.y, q.z, 8, 2);
@@ -1452,6 +1518,13 @@ export class World3D {
         // пыль на бегу, брызги в воде
         u.step += q.speed * dt * 4.4;
         const wet = q.y < 0.1 && this.ter.at(q.x, q.z) < 0;
+        // промок в воде или под дождём — остановился и отряхнулся, во все стороны капли
+        u.wet = Math.min(8, Math.max(0, u.wet + dt * (wet ? 5 : this.life.weather.rain > 0.4 ? 0.35 : -0.05)));
+        if (u.wet > 4 && !wet && q.speed < 0.1 && !q.air && far < 40) {
+          u.wet = 0;
+          u.pet.shake();
+          for (let i = 0; i < 3; i++) setTimeout(() => this.units.get(u.id) === u && this.puff(q.x, q.y + 0.5, q.z, 6, 2.4), 150 + i * 180);
+        }
         if (u.step > 2.1 && !q.air) {
           u.step = 0;
           if (far < 26 && (q.speed > 1.5 || wet)) this.puff(q.x - Math.sin(q.yaw) * 0.3, q.y, q.z - Math.cos(q.yaw) * 0.3, wet ? 4 : 2, 0.7);
@@ -1459,6 +1532,7 @@ export class World3D {
       }
       u.wasAir = q.air;
       u.lastYaw = q.yaw;
+      u.lastY = q.y;
       u.shadow.position.y = this.ground(q.x, q.z, q.y) - q.y + 0.03;
       (u.shadow.material as THREE.MeshBasicMaterial).opacity = 0.62 * Math.max(0.15, 1 + u.shadow.position.y * 0.3);
       v.set(q.x, q.y + u.pet.height + 0.35, q.z).project(this.camera);
@@ -1503,6 +1577,22 @@ export class World3D {
     for (const f of this.spinners) f(T);
   }
 
+  /** Тучи приглушают солнце, небо сереет, вдали стоит дымка. */
+  private cloudy(d: Daylight, w: Weather): Daylight {
+    const r = w.rain;
+    this.sh.uRain.value = r;
+    this.sh.uBow.value = w.bow;
+    if (r < 0.005) return d;
+    const grey = new THREE.Color(0x8d97b4).multiplyScalar(1 - d.night * 0.78);
+    d.top.lerp(grey, 0.62 * r);
+    d.mid.lerp(grey, 0.66 * r);
+    d.hor.lerp(grey, 0.6 * r);
+    d.fog.lerp(grey, 0.7 * r);
+    d.sky.lerp(new THREE.Color(0xb4c0e0), 0.5 * r);
+    d.si *= 1 - 0.66 * r;
+    d.hi *= 1 - 0.08 * r;
+    return d;
+  }
   private applyDay(d: Daylight, T: number) {
     const k = this.sky.u;
     k.top.value.copy(d.top);
@@ -1514,10 +1604,11 @@ export class World3D {
     this.sh.uSunC.value.copy(d.sun).multiplyScalar(d.si * 0.5);
     this.sh.uAmb.value.copy(d.sky).multiplyScalar(d.hi * 0.56);
     this.sh.uFog.value.copy(d.fog);
-    this.sh.uFogD.value = 0.0075;
+    const fog = 0.0075 * (1 + this.life.weather.rain * 0.8);
+    this.sh.uFogD.value = fog;
     this.sh.uNight.value = d.night;
     (this.scene.fog as THREE.FogExp2).color.copy(d.fog);
-    (this.scene.fog as THREE.FogExp2).density = 0.0075;
+    (this.scene.fog as THREE.FogExp2).density = fog;
     this.hemi.color.copy(d.sky);
     this.hemi.groundColor.copy(d.gnd);
     this.hemi.intensity = d.hi * (0.66 + d.night * 0.3);
@@ -1544,7 +1635,7 @@ export class World3D {
       const front = this.camera.getWorldDirection(new THREE.Vector3()).dot(d.dir);
       const u = this.grade.uniforms;
       u.uS.value.set(s.x * 0.5 + 0.5, s.y * 0.5 + 0.5);
-      u.uK.value = d.moon ? 0 : sstep(0.35, 0.85, front);
+      u.uK.value = d.moon ? 0 : sstep(0.35, 0.85, front) * (1 - this.life.weather.rain);
       u.uC.value.copy(d.sun);
     }
     this.scene.environmentIntensity = 0.24 - d.night * 0.05;

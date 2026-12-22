@@ -2,17 +2,21 @@
 // они не видят: всё идёт через публичные почтовые серверы MQTT. Адрес видит только сам сервер.
 //
 // Сервер и посторонние считаются недоверенными:
-//  • у каждого входа своя пара ключей, id игрока — отпечаток открытого ключа, все сообщения подписаны,
+//  • у каждого игрока своя пара ключей, id игрока — отпечаток открытого ключа, все сообщения подписаны,
 //    так что писать или двигаться за другого нельзя;
 //  • личные сообщения зашифрованы (ECDH P-256 + AES-GCM), сервер видит только шифр;
-//  • всё, что пришло, проверяется и обрезается.
+//  • адрес кошелька виден, только если игрок доказал его подписью, привязанной к этому id;
+//  • заблокированных не слушаем вовсе, а подтверждённому игроку место на острове найдётся всегда;
+//  • всё, что пришло, проверяется и обрезается, ссылки в чужих сообщениях скрываются.
 import { Mqtt } from "./mqtt";
 import type { Emote } from "./pet3d";
 import type { Avatar, Pose } from "./world3d";
 import { ACCESSORIES, Outfit } from "./extras";
+import { EC, DH, Identity, b64, checkProof, idOf, unb64 } from "./identity";
+import { maskLinks } from "./safety";
 
 export type Channel = "world" | "near" | "pm";
-export type Profile = Avatar & { player: string; level: number; addr?: string };
+export type Profile = Avatar & { player: string; level: number; /** только подтверждённый подписью адрес */ addr?: string };
 export type NetState = "off" | "connecting" | "on" | "error";
 export type NetEvents = {
   onState: (s: NetState) => void;
@@ -21,6 +25,8 @@ export type NetEvents = {
   onMove: (id: string, p: Pose) => void;
   onChat: (id: string, ch: Channel, text: string) => void;
   onEmote: (id: string, k: Emote) => void;
+  /** Этого игрока вы заблокировали. */
+  blocked?: (id: string, addr?: string) => boolean;
 };
 
 export const MAX_CHAT = 160;
@@ -43,6 +49,12 @@ const BAD = /(?<![а-яё])(?:(?:на|по|о|ни|до|а|за)?ху[йеяию
 /** Мягкий фильтр: грубое слово превращается в звёздочки. */
 export const tidy = (s: string) => s.replace(BAD, (m) => "✱".repeat(Math.min(6, m.length)));
 
+/** Имя не может быть ссылкой и не может выдавать себя за поддержку игры. */
+export function safeName(v: unknown, max = 20): string {
+  const s = cleanText(v, max);
+  return maskLinks(s) !== s || /поддержк|администр|модератор|официальн|support|admin|moderator|official/iu.test(s) ? "" : tidy(s);
+}
+
 export function readProfile(v: any): Profile | null {
   if (!v || typeof v !== "object" || !Array.isArray(v.dna) || v.dna.length !== 32) return null;
   const outfit: Outfit = {};
@@ -50,16 +62,14 @@ export function readProfile(v: any): Profile | null {
     const a = ACCESSORIES.find((x) => x.id === v.outfit?.[slot] && x.slot === slot);
     if (a) outfit[slot] = a.id;
   }
-  const addr = typeof v.addr === "string" && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(v.addr) ? v.addr : undefined;
   return {
-    player: tidy(cleanText(v.player, 20)) || "Игрок",
-    name: tidy(cleanText(v.name, 20)) || "Глимм",
+    player: safeName(v.player) || "Игрок",
+    name: safeName(v.name) || "Глимм",
     dna: v.dna.map((x: unknown) => Math.round(num(x, 0, 255))),
     stage: Math.round(num(v.stage, 1, 3)),
     form: Math.round(num(v.form, 0, 3)),
     level: Math.round(num(v.level, 1, 99)),
     outfit,
-    addr,
   };
 }
 const readPose = (v: any): Pose | null =>
@@ -79,30 +89,25 @@ class Limit {
     return true;
   }
 }
-type Peer = { profile: Profile; pose: Pose | null; key: CryptoKey; dh: string; seq: number; seen: number; chat: Limit; emote: Limit; prof: Limit };
+type Peer = { profile: Profile; pose: Pose | null; key: CryptoKey; dh: string; seq: number; seen: number; chat: Limit; emote: Limit; prof: Limit; pos: Limit; since: number };
 type Kind = "hi" | "pos" | "chat" | "emo" | "bye";
 type Wire = { i: string; n: number; k: Kind; d: any };
 
-const BROKERS = ["wss://broker.emqx.io:8084/mqtt", "wss://broker.hivemq.com:8884/mqtt"];
-const EC = { name: "ECDSA", namedCurve: "P-256" } as const;
-const DH = { name: "ECDH", namedCurve: "P-256" } as const;
+/** Свой сервер задаётся при сборке: VITE_RELAY="wss://mqtt.example.com/mqtt" (можно несколько через запятую). */
+const OWN = String(import.meta.env.VITE_RELAY || "").split(",").map((s) => s.trim()).filter((s) => s.startsWith("wss://"));
+const BROKERS = OWN.length ? OWN : ["wss://broker.emqx.io:8084/mqtt", "wss://broker.hivemq.com:8884/mqtt"];
 const SIG = { name: "ECDSA", hash: "SHA-256" } as const;
 /** Молчащий столько миллисекунд игрок считается ушедшим. */
 const GONE = 14000;
 const enc = new TextEncoder();
 const dec = new TextDecoder();
-const b64 = (b: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(b as ArrayBuffer))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-const unb64 = (s: string) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
-const idOf = async (raw: Uint8Array) => b64(await crypto.subtle.digest("SHA-256", raw as BufferSource)).slice(0, 22);
-
 export class WorldNet {
   private peers = new Map<string, Peer>();
   private links: Mqtt[] = [];
   private topic = "";
   private id = "";
-  private sign!: CryptoKeyPair;
-  private dh!: CryptoKeyPair;
-  private pub = { v: "", e: "" };
+  /** последние номера ушедших: их старые пакеты нельзя прислать снова */
+  private past = new Map<string, number>();
   private secrets = new Map<string, Promise<CryptoKey>>();
   private seq = 0;
   private stop = false;
@@ -117,17 +122,13 @@ export class WorldNet {
   private queue: Promise<void> = Promise.resolve();
   private queued = 0;
 
-  constructor(private me: Profile, private ev: NetEvents) {}
+  constructor(private me: Profile, private who: Identity, private ev: NetEvents) {}
 
-  async join(roomId = "island-1") {
+  join(roomId = "island-1") {
     this.ev.onState("connecting");
     try {
       this.topic = `glimmo/world-v2/${roomId}`;
-      this.sign = (await crypto.subtle.generateKey(EC, false, ["sign", "verify"])) as CryptoKeyPair;
-      this.dh = (await crypto.subtle.generateKey(DH, false, ["deriveKey"])) as CryptoKeyPair;
-      const v = new Uint8Array(await crypto.subtle.exportKey("raw", this.sign.publicKey));
-      this.pub = { v: b64(v), e: b64(await crypto.subtle.exportKey("raw", this.dh.publicKey)) };
-      this.id = await idOf(v);
+      this.id = this.who.id;
       if (this.stop) return;
       // ?relay=ws://… — свой сервер для проверки
       const own = import.meta.env.DEV ? new URLSearchParams(location.search).get("relay") : null;
@@ -149,13 +150,25 @@ export class WorldNet {
     }
   }
   private drop(id: string) {
-    if (this.peers.delete(id)) this.ev.onLeave(id);
+    const p = this.peers.get(id);
+    if (p) {
+      this.past.set(id, p.seq);
+      if (this.past.size > 500) this.past.delete(this.past.keys().next().value!);
+      this.peers.delete(id);
+      this.ev.onLeave(id);
+    }
     this.secrets.delete(id);
+  }
+  /** Заблокированный исчезает сразу, дальше его пакеты отбрасываются до проверки. */
+  block(id: string) {
+    this.drop(id);
   }
   /** ask — попросить остальных тоже представиться. */
   private hello(ask: boolean) {
     this.hiAt = performance.now();
-    this.send("hi", { p: this.me, ...this.pub, ask });
+    const { v, e, proof } = this.who;
+    // адрес уходит в сеть только вместе с доказательством
+    this.send("hi", { p: { ...this.me, addr: undefined }, v, e, ask, ...(this.me.addr && proof?.a === this.me.addr ? { w: proof } : {}) });
     if (this.last) this.send("pos", JSON.parse(this.last));
   }
 
@@ -170,31 +183,42 @@ export class WorldNet {
     const sig = b.slice(0, 64);
     const body = b.slice(64);
     const m = JSON.parse(dec.decode(body)) as Wire;
-    if (typeof m?.i !== "string" || m.i === this.id || typeof m.n !== "number" || !Number.isFinite(m.n)) return;
+    if (typeof m?.i !== "string" || m.i === this.id || typeof m.n !== "number" || !Number.isFinite(m.n) || this.ev.blocked?.(m.i)) return;
     let p = this.peers.get(m.i);
     if (p && m.n <= p.seq) return; // повтор или копия со второго сервера
     let key = p?.key;
+    let addr: string | undefined;
     if (!key) {
       // незнакомец сначала представляется, а его id обязан совпасть с отпечатком ключа
-      if (m.k !== "hi" || this.peers.size >= MAX_PEERS || Math.abs(Date.now() - m.n) > 600_000 || !this.strangers.ok()) return;
+      if (m.k !== "hi" || m.n <= (this.past.get(m.i) ?? 0) || Math.abs(Date.now() - m.n) > 600_000 || !this.strangers.ok()) return;
       if (typeof m.d?.v !== "string" || typeof m.d?.e !== "string" || m.d.v.length > 100 || m.d.e.length > 100) return;
       const raw = unb64(m.d.v);
       if ((await idOf(raw)) !== m.i) return;
       key = await crypto.subtle.importKey("raw", raw as BufferSource, EC, false, ["verify"]);
     }
     if (!(await crypto.subtle.verify(SIG, key, sig as BufferSource, body as BufferSource)) || this.stop) return;
+    if (m.k === "hi" && p && !p.prof.ok()) return;
+    if (m.k === "hi" && m.d?.w) addr = p?.profile.addr === m.d.w.a ? m.d.w.a : (checkProof(m.i, m.d.w) ?? undefined);
+    if (addr && this.ev.blocked?.(m.i, addr)) return this.drop(m.i);
+    if (!p && this.peers.size >= MAX_PEERS) {
+      // остров полон: гость без подтверждения уступает место подтверждённому игроку
+      const weak = addr && [...this.peers].filter(([, q]) => !q.profile.addr).sort((a, b) => b[1].since - a[1].since)[0];
+      if (!weak) return;
+      this.drop(weak[0]);
+    }
     if (p) {
       p.seq = m.n;
       p.seen = performance.now();
     }
     switch (m.k) {
       case "hi": {
-        const prof = !p || p.prof.ok() ? readProfile(m.d.p) : null;
+        const prof = readProfile(m.d.p);
         if (!prof) return;
+        prof.addr = addr;
         const fresh = !p;
         const same = p && JSON.stringify(p.profile) === JSON.stringify(prof);
         if (p) p.profile = prof;
-        else this.peers.set(m.i, (p = { profile: prof, pose: null, key, dh: m.d.e, seq: m.n, seen: performance.now(), chat: new Limit(6, 8000), emote: new Limit(6, 5000), prof: new Limit(6, 10000) }));
+        else this.peers.set(m.i, (p = { profile: prof, pose: null, key, dh: m.d.e, seq: m.n, seen: performance.now(), chat: new Limit(6, 8000), emote: new Limit(6, 5000), prof: new Limit(6, 10000), pos: new Limit(14, 2000), since: performance.now() }));
         if (!same) this.ev.onJoin(m.i, prof, p.pose);
         // новичку отвечаем с небольшим разбросом, чтобы не говорить хором
         if ((fresh || m.d.ask) && !this.hiSoon)
@@ -208,7 +232,7 @@ export class WorldNet {
         return this.drop(m.i);
       case "pos": {
         const pose = readPose(m.d);
-        if (!p || !pose) return;
+        if (!p || !pose || !p.pos.ok()) return;
         p.pose = pose;
         return this.ev.onMove(m.i, pose);
       }
@@ -219,7 +243,7 @@ export class WorldNet {
         if (!p || !p.chat.ok()) return;
         const ch: Channel = m.d?.c === "near" || m.d?.c === "pm" ? m.d.c : "world";
         if (ch !== "world" && !(Array.isArray(m.d.to) && m.d.to.includes(this.id))) return;
-        const text = tidy(cleanText(ch === "pm" ? await this.open(m.i, p.dh, m.d) : m.d?.t, MAX_CHAT));
+        const text = tidy(maskLinks(cleanText(ch === "pm" ? await this.open(m.i, p.dh, m.d) : m.d?.t, MAX_CHAT)));
         if (text) this.ev.onChat(m.i, ch, text);
       }
     }
@@ -231,7 +255,7 @@ export class WorldNet {
     if (!k) {
       k = crypto.subtle
         .importKey("raw", unb64(dh) as BufferSource, DH, false, [])
-        .then((pub) => crypto.subtle.deriveKey({ name: "ECDH", public: pub }, this.dh.privateKey, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]));
+        .then((pub) => crypto.subtle.deriveKey({ name: "ECDH", public: pub }, this.who.dh.privateKey, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]));
       this.secrets.set(id, k);
     }
     return k;
@@ -256,7 +280,7 @@ export class WorldNet {
     this.seq = Math.max(this.seq + 1, Date.now());
     const body = enc.encode(JSON.stringify({ i: this.id, n: this.seq, k, d } satisfies Wire));
     crypto.subtle
-      .sign(SIG, this.sign.privateKey, body as BufferSource)
+      .sign(SIG, this.who.sign.privateKey, body as BufferSource)
       .then((s) => {
         const out = new Uint8Array(64 + body.length);
         out.set(new Uint8Array(s));

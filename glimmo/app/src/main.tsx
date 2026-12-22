@@ -9,9 +9,24 @@ import { RPC_URL } from "./game/chain";
 import "@solana/wallet-adapter-react-ui/styles.css";
 import "./styles.css";
 
+/** Игру с кошельком нельзя открыть внутри чужого сайта: так подсовывают невидимые кнопки. */
+const framed = window.top !== window.self && import.meta.env.VITE_DEMO_ONLY !== "1";
+
 function Root() {
   // Phantom и другие кошельки подхватываются через Wallet Standard
   const wallets = useMemo(() => [], []);
+  if (framed)
+    return (
+      <main className="view">
+        <div className="panel hero">
+          <h2>Откройте Glimmo в отдельной вкладке</h2>
+          <p>Внутри чужих сайтов игра не запускается: так безопаснее для вашего кошелька.</p>
+          <a className="btn btn-play" href={location.href} target="_blank" rel="noreferrer">
+            Открыть игру
+          </a>
+        </div>
+      </main>
+    );
   return (
     <ConnectionProvider endpoint={RPC_URL}>
       <WalletProvider wallets={wallets} autoConnect>

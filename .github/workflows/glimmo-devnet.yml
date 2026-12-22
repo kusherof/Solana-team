@@ -1,16 +1,19 @@
 # Деплой программ Glimmo в devnet (игра и glimmo_social — друзья и чат): собирает, деплоит, создаёт игру
 # и коммитит адреса программ обратно в ветку.
-# Ключ деплоера живёт в кэше Actions, devnet SOL набирается через airdrop. Ничего настраивать не нужно.
+# Ключ деплоера (право обновлять программы) хранится зашифрованным в glimmo/deployments/deployer-keys.gpg.
+# Нужен один секрет: Settings → Secrets and variables → Actions → New repository secret,
+# имя GLIMMO_KEY_PASS, значение — случайный пароль от 24 символов. Без него деплой пропускается.
 name: Glimmo Devnet
 
 on:
   push:
-    branches: [main, "claude/**"]
-    paths: ["glimmo/programs/**", "glimmo/scripts/devnet-deploy.sh", ".github/workflows/glimmo-devnet.yml"]
+    branches: [main]
+    paths: ["glimmo/programs/**", "glimmo/scripts/devnet-deploy.sh", "glimmo/scripts/deploy-keys.sh", ".github/workflows/glimmo-devnet.yml"]
   workflow_dispatch:
 
 permissions:
   contents: write
+  actions: write # удалить старый незашифрованный кэш с ключами
   pages: read
 
 concurrency:
@@ -18,7 +21,21 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  guard:
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.pass.outputs.ready }}
+    steps:
+      - id: pass
+        env:
+          KEY_PASS: ${{ secrets.GLIMMO_KEY_PASS }}
+        run: |
+          if [ -n "$KEY_PASS" ]; then echo "ready=yes" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo "Деплой пропущен: добавьте секрет GLIMMO_KEY_PASS (случайный пароль от 24 символов), им шифруется ключ деплоера." | tee -a "$GITHUB_STEP_SUMMARY"
+
   deploy:
+    needs: guard
+    if: needs.guard.outputs.ready == 'yes' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 80
     defaults:
@@ -41,34 +58,58 @@ jobs:
         run: |
           [ -x ~/.local/share/solana/install/active_release/bin/solana ] || sh -c "$(curl -sSfL https://release.anza.xyz/v2.1.21/install)"
           echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
-      - name: Ключи деплоера из кэша
+      # зависимости ставим до ключей: чужие скрипты установки не должны их видеть
+      - run: npm ci
+      - id: sealed
+        run: '[ -f deployments/deployer-keys.gpg ] && echo "yes=1" >> "$GITHUB_OUTPUT" || true'
+      # один раз забираем ключ из прежнего незашифрованного кэша, если GitHub его ещё не удалил
+      - if: steps.sealed.outputs.yes != '1'
         uses: actions/cache/restore@v4
         with:
           path: ~/.config/solana
-          key: glimmo-devnet-keys-${{ github.run_id }}-${{ github.run_attempt }}
+          key: glimmo-devnet-keys-none
           restore-keys: glimmo-devnet-keys-
-      - run: npm ci
+      - name: Расшифровать ключи
+        env:
+          KEY_PASS: ${{ secrets.GLIMMO_KEY_PASS }}
+        run: bash scripts/deploy-keys.sh open
       - id: deploy
         name: Игра — сборка, деплой и создание игры
         run: bash scripts/devnet-deploy.sh
       - id: social
         name: Друзья и чат — сборка и деплой
         run: PROGRAM=glimmo_social bash scripts/devnet-deploy.sh
-      - name: Сохранить ключи
+      - name: Зашифровать ключи
         if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: ~/.config/solana
-          key: glimmo-devnet-keys-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Закоммитить адрес программы
+        env:
+          KEY_PASS: ${{ secrets.GLIMMO_KEY_PASS }}
+        run: bash scripts/deploy-keys.sh seal
+      - name: Закоммитить адреса программ и зашифрованный ключ
+        id: commit
+        if: always()
+        env:
+          JOB: ${{ job.status }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add programs/glimmo/src/lib.rs programs/glimmo_social/src/lib.rs Anchor.toml app/src/idl deployments/devnet.json
+          # после сбоя сохраняем только ключ, без недоделанных адресов
+          if [ "$JOB" = success ]; then git add programs/glimmo/src/lib.rs programs/glimmo_social/src/lib.rs Anchor.toml app/src/idl deployments/devnet.json; fi
+          [ -f deployments/deployer-keys.gpg ] && git add deployments/deployer-keys.gpg
           if git diff --cached --quiet; then echo "Нечего коммитить"; exit 0; fi
           git commit -m "Glimmo: программы в devnet (${{ steps.deploy.outputs.PID_glimmo }}, ${{ steps.social.outputs.PID_glimmo_social }})"
+          git stash --quiet || true
           git pull --rebase origin "${GITHUB_REF_NAME}"
           git push origin "HEAD:${GITHUB_REF_NAME}"
+      - name: Удалить старый незашифрованный кэш
+        if: always() && steps.commit.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # только когда зашифрованная копия уже лежит в репозитории
+          git cat-file -e "origin/${GITHUB_REF_NAME}:glimmo/deployments/deployer-keys.gpg" || exit 0
+          gh api "repos/${GITHUB_REPOSITORY}/actions/caches?key=glimmo-devnet-keys-&per_page=100" --jq '.actions_caches[].id' |
+            while read -r id; do gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/caches/$id"; done
+          rm -rf ~/.config/solana
       - name: Статус GitHub Pages
         if: always()
         env:
