@@ -1,6 +1,8 @@
 // Экран открытого мира: вход, управление, карта, чаты и карточки игроков.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import PetSvg from "./PetSvg";
+import GpuHint, { GpuSteps } from "./GpuHint";
+import { gpuKind, gpuShort } from "../game/gpu";
 import { has3D } from "./Pet3D";
 import { Pet, Params, TxResult, now, stageOf } from "../game/model";
 import { basePet } from "../game/demo";
@@ -229,6 +231,7 @@ export default function World(props: Props) {
             )}
           </div>
         )}
+        <GpuHint />
         <button
           className="btn btn-big btn-play"
           onClick={() => {
@@ -928,6 +931,17 @@ function Island({ me, who, online, ex, mode, api, busy, act, onEvent, onTalk, on
                   ))}
                 </div>
               </div>
+              {gpuShort() && (
+                <label>
+                  <span>Видеокарта</span>
+                  <small className="muted">{gpuShort()}</small>
+                </label>
+              )}
+              {!touch && gpuKind() !== "ok" && (
+                <div className="small muted">
+                  <GpuSteps />
+                </div>
+              )}
               <div>
                 <span>Кто может писать мне лично</span>
                 <div className="seg">
