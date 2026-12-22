@@ -4,28 +4,15 @@ import { PetStage3D, Reaction, StagePet } from "../game/stage3d";
 import { webglOk } from "../game/arena3d";
 import { loadPic, savePic } from "../game/piccache";
 import { whenIdle } from "../game/studio";
+import { setSettings, useSettings } from "../game/settings";
 import PetSvg from "./PetSvg";
 
 const GL = typeof document !== "undefined" && webglOk();
 
 /** Показывать питомцев в 3D (можно выключить на слабом телефоне). */
 export function use3D(): [boolean, (v: boolean) => void] {
-  const [on, set] = useState(() => {
-    try {
-      return GL && localStorage.getItem("glimmo-3d") !== "0";
-    } catch {
-      return GL;
-    }
-  });
-  const change = (v: boolean) => {
-    set(v && GL);
-    try {
-      localStorage.setItem("glimmo-3d", v ? "1" : "0");
-    } catch {
-      /* пусто */
-    }
-  };
-  return [on, change];
+  const { pets3d } = useSettings();
+  return [GL && pets3d, (v) => setSettings({ pets3d: v })];
 }
 export const has3D = () => GL;
 

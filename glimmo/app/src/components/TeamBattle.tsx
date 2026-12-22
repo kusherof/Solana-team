@@ -5,6 +5,7 @@ import PetSvg from "./PetSvg";
 import { Params, Pet, stageOf } from "../game/model";
 import { Outfit } from "../game/extras";
 import { sfx } from "../game/sound";
+import { SettingsButton } from "./Settings";
 import { ELEMENTS, MAX_ENERGY, MAX_ROUNDS, MOVE_ICONS, MOVE_NAMES, Move, SPECIAL_COST, elo, makeFighter } from "../game/battle";
 import { Order, Slot, Team, TeamRound, alive, isTeamOver, liveTarget, resolveTeamRound, teamBot, teamWinner } from "../game/team";
 import { Arena3D, webglOk } from "../game/arena3d";
@@ -370,6 +371,7 @@ export default function TeamBattle({ pets, allies, params, outfits, rating, head
           </div>
         </div>
         <div className="arena-line">{line}</div>
+        <SettingsButton className="arena-gear" />
         {floats.map((x) => (
           <div key={x.id} className={`fx ${x.cls}`} style={{ left: x.x, top: x.y }}>
             {x.text}

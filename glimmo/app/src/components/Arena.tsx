@@ -5,6 +5,7 @@ import GpuHint from "./GpuHint";
 import { Params, Pet, stageOf } from "../game/model";
 import { Outfit } from "../game/extras";
 import { sfx } from "../game/sound";
+import { SettingsButton } from "./Settings";
 import { ELEMENTS, Fighter, MAX_ENERGY, MAX_ROUNDS, PVP_ROUNDS, MOVE_ICONS, MOVE_NAMES, Move, RoundResult, SPECIAL_COST, botMove, elementMult, elo, isOver, makeFighter, resolveRound, winner } from "../game/battle";
 import { Arena3D, webglOk } from "../game/arena3d";
 import { DuelInfo, PvpApi, replayDuel } from "../game/pvp";
@@ -440,6 +441,7 @@ export default function Arena({ pets, params, outfits, board, rating, wins, loss
           </div>
         )}
         <div className="arena-line">{line}</div>
+        <SettingsButton className="arena-gear" />
         {floats.map((x) => (
           <div key={x.id} className={`fx ${x.cls}`} style={{ left: x.x, top: x.y }}>
             {x.text}

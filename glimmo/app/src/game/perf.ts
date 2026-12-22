@@ -1,6 +1,7 @@
 // Плавность важнее мелочей: если устройство не успевает, сцена сама упрощает картинку.
 // Найденный уровень запоминается, поэтому следующая сцена сразу открывается в подходящем виде.
 import { gpuKind, gpuName } from "./gpu";
+import { settings } from "./settings";
 
 const KEY = "glimmo-gpu2";
 const DAYS = 3 * 86400_000;
@@ -31,6 +32,9 @@ function save(l: number) {
   }
 }
 
+/** Сколько 3D-кадров нарисовано: для счётчика в настройках. */
+export const meter = { frames: 0 };
+
 /** Рисует не чаще, чем нужно глазу: экран на 144 Гц иначе заставил бы видеокарту работать вдвое больше. */
 export class Pace {
   /** Сколько кадров в секунду сейчас получится, если устройство успевает. */
@@ -57,6 +61,7 @@ export class Pace {
     // считаем по времени, а не по счёту: если кадр рисовался долго, следующий не ждёт лишнего
     if (now - this.drawn < ((every - 0.5) * 1000) / this.screen) return false;
     this.drawn = now;
+    meter.frames++;
     return true;
   }
 }
@@ -92,8 +97,18 @@ export class Governor {
   get level() {
     return STEPS[this.step][0];
   }
-  get fps() {
+  private get fps() {
     return STEPS[this.step][1];
+  }
+  /** Вид с учётом выбора игрока в настройках. */
+  get look() {
+    const q = settings().quality;
+    return q === "auto" ? this.level : { high: 0, mid: 2, low: 3 }[q];
+  }
+  /** Предел кадров: выбор игрока, а в режиме «Авто» ещё и то, что устройство держит ровно. */
+  get cap() {
+    const { quality, fps } = settings();
+    return quality === "auto" && this.fps < 60 ? Math.min(fps, this.fps) : fps;
   }
   /** Пауза в отсчёте: вкладка была скрыта или сцена перестраивалась. */
   rest(sec = 0.5) {
@@ -102,7 +117,7 @@ export class Governor {
   }
   /** hz — сколько кадров в секунду получилось бы без задержек. */
   frame(sec: number, hz = 60) {
-    if (this.stop) return;
+    if (this.stop || settings().quality !== "auto") return;
     if (this.skip > 0) {
       this.skip -= sec;
       return;
@@ -142,7 +157,7 @@ export class Governor {
   private set(l: number) {
     this.step = l;
     this.skip = 0.5;
-    this.apply(this.level);
+    this.apply(this.look);
     if (this.keep) save(l);
   }
 }

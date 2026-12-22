@@ -39,7 +39,9 @@ import {
   xpNeed,
 } from "./game/model";
 import { MARK_NAMES, SPECIES, TEMPERS, lookOf } from "./game/species";
-import { setSound, sfx, soundOn } from "./game/sound";
+import { sfx } from "./game/sound";
+import { setSettings, showSettings, useSettings } from "./game/settings";
+import SettingsWindow, { FpsMeter, SettingsButton } from "./components/Settings";
 import { Cups, Starfall } from "./components/MiniGames";
 import Arena, { DuelOutcome } from "./components/Arena";
 import type { Ally, TeamOutcome } from "./components/TeamBattle";
@@ -183,7 +185,8 @@ export default function App() {
   const [comet, setComet] = useState<Comet | null>(null);
   const wishRef = useRef(wish);
   wishRef.current = wish;
-  const [sound, setSoundState] = useState(soundOn());
+  const { sound, calm } = useSettings();
+  useEffect(() => void document.documentElement.classList.toggle("calm", calm), [calm]);
   const [arenaBusy, setArenaBusy] = useState(false);
   const particles = useRef<ParticlesHandle>(null);
   useTick(1000);
@@ -684,13 +687,11 @@ export default function App() {
             className="chip chip-btn"
             title="Звук"
             aria-label={sound ? "Выключить звук" : "Включить звук"}
-            onClick={() => {
-              setSound(!sound);
-              setSoundState(!sound);
-            }}
+            onClick={() => setSettings({ sound: !sound })}
           >
             {sound ? "🔊" : "🔇"}
           </button>
+          <SettingsButton />
           {mode === "chain" && !DEMO_ONLY && wallet && <WalletMultiButton />}
         </div>
       </header>
@@ -883,26 +884,9 @@ export default function App() {
           pets={pets}
           params={params}
           mode={mode}
-          sound={sound}
           wallet={wallet?.publicKey.toBase58()}
           sol={state.sol}
           food={state.food}
-          onSound={() => {
-            setSound(!sound);
-            setSoundState(!sound);
-          }}
-          onTitle={() => go("title")}
-          onReset={() => {
-            DemoBackend.reset();
-            DemoSocial.reset();
-            try {
-              localStorage.removeItem(exKey);
-            } catch {
-              /* пусто */
-            }
-            location.reload();
-          }}
-          onHelp={() => setModal("help")}
         />
       )}
       {view !== "title" && state && params && view === "arena" && (
@@ -1210,6 +1194,22 @@ export default function App() {
           }}
         />
       )}
+      <FpsMeter />
+      <SettingsWindow
+        demo={mode === "demo"}
+        onTitle={() => go("title")}
+        onReset={() => {
+          DemoBackend.reset();
+          DemoSocial.reset();
+          try {
+            localStorage.removeItem(exKey);
+          } catch {
+            /* пусто */
+          }
+          location.reload();
+        }}
+        onHelp={() => setModal("help")}
+      />
       {modal === "help" && <HelpModal onClose={() => setModal(null)} />}
       {modal === "games" && pet && (
         <Modal onClose={() => setModal(null)} wide label="Мини-игры">
@@ -2132,7 +2132,7 @@ function BoardView({ board, mine, outfits, onPick }: { board: Pet[]; mine: Set<s
   );
 }
 
-function ProfileView({ ex, pets, params, mode, sound, wallet, sol, food, onSound, onTitle, onReset, onHelp }: { ex: Extras; pets: Pet[]; params: Params; mode: Mode; sound: boolean; wallet?: string; sol: number; food: number; onSound: () => void; onTitle: () => void; onReset: () => void; onHelp: () => void }) {
+function ProfileView({ ex, pets, params, mode, wallet, sol, food }: { ex: Extras; pets: Pet[]; params: Params; mode: Mode; wallet?: string; sol: number; food: number }) {
   const hatched = pets.filter((p) => p.hatched);
   const stats: [string, string | number][] = [
     ["Питомцев", pets.length],
@@ -2205,20 +2205,10 @@ function ProfileView({ ex, pets, params, mode, sound, wallet, sol, food, onSound
       </div>
       <div className="panel settings">
         <h2>Настройки</h2>
-        <button className="btn btn-ghost" onClick={onSound}>
-          {sound ? "🔊 Звук включён" : "🔇 Звук выключен"}
+        <p className="muted">Графика, звук, управление, общение и сброс демо.</p>
+        <button className="btn btn-ghost" onClick={() => showSettings(true)}>
+          ⚙️ Открыть настройки
         </button>
-        <button className="btn btn-ghost" onClick={onHelp}>
-          ? Правила игры
-        </button>
-        <button className="btn btn-ghost" onClick={onTitle}>
-          ◉ Главный экран
-        </button>
-        {mode === "demo" && (
-          <button className="btn btn-ghost danger" onClick={onReset}>
-            ↺ Начать демо заново
-          </button>
-        )}
       </div>
     </main>
   );
