@@ -3,7 +3,7 @@
 import * as THREE from "three";
 import { autoQuality, buildPet3D, Pet3D } from "./pet3d";
 import { Islet, makeIslet } from "./diorama";
-import { envFor, studioLights } from "./studio";
+import { breath, envFor, studioLights, warmUp } from "./studio";
 import { Outfit } from "./extras";
 
 export type StagePet = { dna: number[]; stage: number; form: number; outfit?: Outfit };
@@ -14,6 +14,10 @@ export type StageOpts = {
   autoRotate?: boolean;
   /** короткое нажатие без поворота (погладить) */
   onTap?: () => void;
+  /** первый кадр готов: можно убирать картинку */
+  onReady?: () => void;
+  /** спокойный снимок сцены, его покажем при следующем открытии */
+  onSnap?: (url: string, aspect: number) => void;
 };
 export type Reaction = "feed" | "play" | "pat" | "no" | "level";
 
@@ -39,7 +43,11 @@ export class PetStage3D {
   private pointers = new Map<number, { x: number; y: number }>();
   private down: { x: number; y: number; t: number; moved: boolean } | null = null;
   private pinch = 0;
-  private islet: Islet;
+  private islet: Islet | null = null;
+  private dead = false;
+  private next: StagePet;
+  private frames = 0;
+  private snapAt = 0;
   private last = 0;
   private focusY = 0.85;
   private petScale = 1;
@@ -47,6 +55,7 @@ export class PetStage3D {
   private fps = { n: 0, t: 0 };
 
   constructor(private host: HTMLElement, pet: StagePet, private opts: StageOpts = {}) {
+    this.next = pet;
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     this.renderer.setPixelRatio(this.ratio);
     this.renderer.shadowMap.enabled = true;
@@ -59,17 +68,13 @@ export class PetStage3D {
     host.appendChild(el);
 
     const s = this.scene;
-    s.environment = envFor(this.renderer);
     s.environmentIntensity = 0.5;
     // солнце сбоку: на траве видна тень питомца
     const key = studioLights(s, 2048, 0.6);
     key.intensity = 3.2;
     key.position.set(3.4, 4.4, 2.2);
     key.shadow.radius = 5;
-    this.islet = makeIslet({ r: 1.72, blades: 2600 });
-    this.turn.add(this.islet.root);
     s.add(this.turn);
-    this.setPet(pet);
 
     // управление
     el.style.touchAction = opts.zoom ? "none" : "pan-y";
@@ -86,10 +91,39 @@ export class PetStage3D {
     this.io = new IntersectionObserver((e) => (this.visible = e[0]?.isIntersecting ?? true));
     this.io.observe(host);
     this.resize();
-    this.loop();
+    void this.build();
+  }
+
+  /** Сцена собирается по частям: между ними страница успевает ответить на нажатия. */
+  private async build() {
+    const steps = [
+      () => (this.scene.environment = envFor(this.renderer)),
+      () => {
+        this.islet = makeIslet({ r: 1.72, blades: 2600 });
+        this.turn.add(this.islet.root);
+      },
+      () => this.setPet(this.next),
+    ];
+    for (const step of steps) {
+      await breath();
+      if (this.dead) return;
+      step();
+    }
+    this.aim();
+    await breath();
+    if (this.dead) return;
+    await warmUp(this.renderer, this.scene, this.camera);
+    if (!this.dead) this.loop();
   }
 
   setPet(p: StagePet) {
+    if (p !== this.next) {
+      this.snapAt = -1; // снимок обещан только для первого питомца
+      if (!this.pet) {
+        this.next = p; // сцена ещё собирается, питомца поставит она
+        return;
+      }
+    }
     if (this.pet) {
       this.turn.remove(this.pet.root);
       this.pet.dispose();
@@ -271,17 +305,43 @@ export class PetStage3D {
     p.root.scale.set(base * sx, base * sy, base * sx);
     p.update({ t, dt: Math.min(0.05, (now - (this.last || now)) / 1000), sleepy: this.sleepy, look: this.gaze(now) });
     this.last = now;
-    this.islet.update(t);
+    this.islet?.update(t);
 
-    // камера: на узком экране отходит дальше, чтобы питомец помещался
+    this.aim();
+    this.renderer.render(this.scene, this.camera);
+    if (++this.frames === 2) {
+      this.opts.onReady?.();
+      if (!this.snapAt) this.snapAt = now + 2500;
+    }
+    if (this.snapAt > 0 && now > this.snapAt && !this.react && !this.sleepy && Math.abs(this.yaw) < 0.02) this.snap();
+  };
+
+  /** Камера: на узком экране отходит дальше, чтобы питомец помещался. */
+  private aim() {
     const fit = Math.max(1, 0.95 / this.camera.aspect);
     const d = this.dist * fit;
     this.camera.position.set(0, this.focusY + Math.sin(this.pitch) * d, Math.cos(this.pitch) * d);
     this.camera.lookAt(0, this.focusY, 0);
-    this.renderer.render(this.scene, this.camera);
-  };
+  }
+  private snap() {
+    this.snapAt = -1;
+    const cb = this.opts.onSnap;
+    if (!cb) return;
+    const aspect = this.camera.aspect;
+    this.renderer.domElement.toBlob(
+      (b) => {
+        if (!b) return;
+        const r = new FileReader();
+        r.onload = () => cb(r.result as string, aspect);
+        r.readAsDataURL(b);
+      },
+      "image/webp",
+      0.85
+    );
+  }
 
   dispose() {
+    this.dead = true;
     cancelAnimationFrame(this.raf);
     this.ro.disconnect();
     this.io.disconnect();
@@ -294,7 +354,7 @@ export class PetStage3D {
     el.removeEventListener("pointerleave", this.onUp);
     el.removeEventListener("wheel", this.onWheel);
     this.pet?.dispose();
-    this.islet.dispose();
+    this.islet?.dispose();
     this.renderer.dispose();
     this.renderer.forceContextLoss();
     el.remove();

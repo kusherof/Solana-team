@@ -135,6 +135,8 @@ export class DemoBackend implements Backend, PvpApi {
       /* пусто */
     }
     this.s = saved ?? { pets: starterPets(), food: 12, sol: 2, lastFoodClaim: 0, totalPets: 2, hasPlayer: true, npcs: npcPets() };
+    // те же питомцы при следующем открытии: их портреты уже готовы
+    if (!saved) this.save();
   }
 
   static reset() {
