@@ -30,7 +30,26 @@ export type Motion = {
   sleepy?: boolean;
   /** поворот на ходу: −1 вправо … 1 влево */
   turn?: number;
+  /** вертикальная скорость: уши и хвост отстают от прыжка */
+  vy?: number;
+  /** куда смотреть относительно носа: поворот и наклон, рад; без него питомец глядит по сторонам сам */
+  look?: [number, number] | null;
+  /** занят (например, в бою): без привычек */
+  busy?: boolean;
 };
+/** Мелкие привычки: питомец делает их сам, пока стоит. */
+type Habit = "yawn" | "shake" | "stretch" | "sniff" | "nod" | "chase";
+/** У каждого характера свои любимые привычки. */
+const HABITS: Habit[][] = [
+  ["stretch", "shake", "nod"],
+  ["sniff", "nod", "yawn"],
+  ["chase", "shake", "nod"],
+  ["yawn", "stretch", "yawn"],
+  ["sniff", "sniff", "chase"],
+  ["nod", "sniff", "stretch"],
+  ["nod", "stretch", "sniff"],
+  ["shake", "yawn", "stretch"],
+];
 export type Pet3D = {
   root: THREE.Group;
   body: THREE.Group;
@@ -42,6 +61,10 @@ export type Pet3D = {
   height: number;
   update: (m: Motion) => void;
   emote: (k: Emote) => void;
+  /** шевелить ртом столько секунд */
+  talk: (sec: number) => void;
+  /** отряхнуться: после воды и дождя */
+  shake: () => void;
   dispose: () => void;
 };
 
@@ -409,6 +432,9 @@ export function buildPet3D(dna: number[], stage: number, form = 0, outfit: Outfi
 
   /* глаза */
   const eyes: THREE.Group[] = [];
+  const eyeTex: THREE.Texture[] = [];
+  /** весёлые прищуренные глаза-дуги */
+  const smiles: THREE.Group[] = [];
   const furLift = plan.furLen * 0.32;
   const eyeSpots: { p: THREE.Vector3; n: THREE.Vector3; r: number }[] = [];
   const er = plan.eye.r * (stage === 1 ? 1.1 : 1);
@@ -426,6 +452,7 @@ export function buildPet3D(dna: number[], stage: number, form = 0, outfit: Outfi
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = 4;
     texs.push(tex);
+    eyeTex.push(tex);
     const eg = new THREE.SphereGeometry(er, 32, 24);
     const pos = eg.getAttribute("position");
     const uv = eg.getAttribute("uv") as THREE.BufferAttribute;
@@ -433,6 +460,13 @@ export function buildPet3D(dna: number[], stage: number, form = 0, outfit: Outfi
     const em = mat(0xffffff, { map: tex, emissiveMap: tex, emissive: 0xffffff, emissiveIntensity: 0.32, roughness: 0.08, clearcoat: 1, clearcoatRoughness: 0.03 });
     const ball = mesh(eg, em, g, false);
     ball.scale.set(0.94, 1.16, 0.42);
+    const sm = new THREE.Group();
+    stick(sm, h, furLift + er * 0.12);
+    head.add(sm);
+    const arc = new THREE.QuadraticBezierCurve3(new THREE.Vector3(-er * 0.85, -er * 0.25, 0), new THREE.Vector3(0, er * 1.15, er * 0.16), new THREE.Vector3(er * 0.85, -er * 0.25, 0));
+    mesh(new THREE.TubeGeometry(arc, 16, er * 0.13, 8), mat(C.dark.clone().multiplyScalar(0.3), { roughness: 0.6 }), sm, false);
+    sm.visible = false;
+    smiles.push(sm);
     // тёмная оправа и ресничка
     const ring = mesh(new THREE.SphereGeometry(er * 1.06, 28, 18), mat(C.dark.clone().multiplyScalar(0.35), { roughness: 0.9 }), g, false);
     ring.scale.set(0.95, 1.17, 0.36);
@@ -450,6 +484,7 @@ export function buildPet3D(dna: number[], stage: number, form = 0, outfit: Outfi
   /* нос, рот, усы */
   const ink = mat(C.dark.clone().multiplyScalar(0.4), { roughness: 0.6 });
   const mw = plan.mouthW;
+  let jaw: THREE.Object3D | null = null;
   const my = plan.mouthY;
   if (plan.nose === "button") {
     const n = mesh(new THREE.SphereGeometry(0.052, 20, 16), mat(0x140a18, { roughness: 0.15, clearcoat: 1 }), head, false);
@@ -470,6 +505,7 @@ export function buildPet3D(dna: number[], stage: number, form = 0, outfit: Outfi
     const lo = mesh(new THREE.ConeGeometry(0.045, 0.1, 14), m, head, false);
     lo.position.copy(h.p).add(new THREE.Vector3(0, -0.085, 0.015));
     lo.rotation.x = Math.PI - 0.5;
+    jaw = lo;
   } else if (plan.nose === "dots") {
     for (const d of [-1, 1]) stick(mesh(new THREE.SphereGeometry(0.011, 8, 6), ink, head, false), face(0.035 * d, my + 0.085), 0);
   }
@@ -489,6 +525,20 @@ export function buildPet3D(dna: number[], stage: number, form = 0, outfit: Outfi
       f.position.copy(h.p).addScaledVector(h.n, 0.008);
       f.rotation.x = Math.PI;
     }
+  }
+  // открытый рот: виден, когда питомец говорит, зевает или радуется
+  let gap: THREE.Group | null = null;
+  if (plan.nose !== "beak") {
+    const w = Math.max(mw * 0.62, 0.05);
+    gap = new THREE.Group();
+    stick(gap, face(0, my - 0.03), furLift * 0.55 + 0.004);
+    head.add(gap);
+    const cave = mesh(new THREE.SphereGeometry(1, 22, 16), mat(0x4a0f24, { roughness: 0.55 }), gap, false);
+    cave.scale.set(w, w * 0.95, 0.022);
+    const tg = mesh(new THREE.SphereGeometry(1, 16, 12), mat(0xff7a96, { roughness: 0.35, clearcoat: 0.5 }), gap, false);
+    tg.scale.set(w * 0.62, w * 0.42, 0.024);
+    tg.position.set(0, -w * 0.45, 0.004);
+    gap.visible = false;
   }
   if (plan.whiskers) {
     const wm = new THREE.MeshBasicMaterial({ color: C.light, transparent: true, opacity: 0.75 });
@@ -832,13 +882,23 @@ export function buildPet3D(dna: number[], stage: number, form = 0, outfit: Outfi
   let look = [0, 0];
   let lookNow = [0, 0];
   let twitch = -1;
+  let open = 0;
+  let clock = 0;
+  let talkTill = -1;
+  let habit: { k: Habit; t0: number } | null = null;
+  let habitAt = rnd(3, 9);
+  // пружины: x качает уши и хвост вперёд-назад, y подбрасывает
+  const spr = { x: 0, vx: 0, y: 0, vy: 0, last: 0, lastVy: 0 };
+  let gaze = [0, 0];
   let blinkAt = rnd(1, 3);
   const all = Object.values(B);
   const restRoot = B.root.position.clone();
   const restBody = B.body.position.clone();
+  const restHead = B.head.position.clone();
   const halo = head.getObjectByName("halo");
 
-  const update = ({ t: T, dt, speed = 0, air: inAir = false, sleepy = false, turn = 0 }: Motion) => {
+  const update = ({ t: T, dt, speed = 0, air: inAir = false, sleepy = false, turn = 0, vy = 0, look: aim = null, busy = false }: Motion) => {
+    clock = T;
     const time = (T + off) * wob;
     u.uTime.value = T + off;
     sp1 += (speed - sp1) * Math.min(1, dt * 9);
@@ -862,7 +922,26 @@ export function buildPet3D(dna: number[], stage: number, form = 0, outfit: Outfi
       look = Math.random() < 0.35 ? [0, 0] : [rnd(-0.5, 0.5), rnd(-0.12, 0.16)];
       if (Math.random() < 0.4) twitch = T;
     }
-    for (const i of [0, 1]) lookNow[i] += (look[i] * calm - lookNow[i]) * Math.min(1, dt * 4);
+    // сначала туда смотрят глаза, потом поворачивается голова
+    const goal = aim ? [Math.max(-0.95, Math.min(0.95, aim[0])), Math.max(-0.35, Math.min(0.45, aim[1]))] : [look[0] * calm, look[1] * calm];
+    for (const i of [0, 1]) {
+      lookNow[i] += (goal[i] - lookNow[i]) * Math.min(1, dt * 4);
+      const g = Math.max(-1, Math.min(1, (goal[i] - lookNow[i]) * 2.4 + (aim ? 0 : look[i] * 0.7)));
+      gaze[i] += (g - gaze[i]) * Math.min(1, dt * 16);
+    }
+    for (const x of eyeTex) x.offset.set(-gaze[0] * 0.075, -gaze[1] * 0.06);
+    // уши и хвост на пружинах отстают от рывков и прыжков
+    if (dt > 0) {
+      const ax = Math.max(-14, Math.min(14, (speed - spr.last) / dt));
+      const ay = Math.max(-60, Math.min(60, (vy - spr.lastVy) / dt));
+      spr.last = speed;
+      spr.lastVy = vy;
+      const h = Math.min(dt, 0.033);
+      spr.vx += (-spr.x * 130 - spr.vx * 9 - ax * 2.6) * h;
+      spr.vy += (-spr.y * 120 - spr.vy * 8 - ay * 0.55 - vy * 2.2) * h;
+      spr.x = Math.max(-0.6, Math.min(0.6, spr.x + spr.vx * h));
+      spr.y = Math.max(-0.75, Math.min(0.75, spr.y + spr.vy * h));
+    }
     B.head.rotation.set(-lookNow[1] + (sleepy ? 0.28 + br * 0.03 : br * 0.015), lookNow[0], Math.sin(time * 0.8) * 0.035 * calm);
 
     const amp = w * (0.55 + run * 0.35);
@@ -931,6 +1010,71 @@ export function buildPet3D(dna: number[], stage: number, form = 0, outfit: Outfi
       for (const n of ["legBL", "legBR"]) if (B[n]) B[n].rotation.x += 0.45 * air;
       for (const n of ["legFL", "legFR"]) if (B[n]) B[n].rotation.x -= 0.55 * air;
     }
+    B.earL.rotation.x += spr.x * 0.6 + spr.y * 0.5;
+    B.earR.rotation.x += spr.x * 0.6 + spr.y * 0.5;
+    B.earL.rotation.z += Math.abs(spr.y) * 0.25;
+    B.earR.rotation.z -= Math.abs(spr.y) * 0.25;
+    B.tail1.rotation.x += spr.y * 0.45;
+    B.tail2.rotation.x += spr.y * 0.6 + spr.x * 0.3;
+    B.tail3.rotation.x += spr.y * 0.7 + spr.x * 0.4;
+    // привычки: раз в несколько секунд, если питомец стоит и ничем не занят
+    let want = 0;
+    let squint = false;
+    if (calm > 0.95 && !inAir && !em && !sleepy && !busy) {
+      if (!habit && T > habitAt) habit = { k: HABITS[L.temper % HABITS.length][Math.floor(Math.random() * 3)], t0: T };
+    } else if (habit && habit.k !== "shake") habit = null;
+    if (habit) {
+      const len = { yawn: 2.1, shake: 0.95, stretch: 2.2, sniff: 1.5, nod: 1.2, chase: 1.9 }[habit.k];
+      const k = (T - habit.t0) / len;
+      const e = Math.sin(Math.max(0, Math.min(1, k)) * Math.PI);
+      if (k >= 1 || k < 0) {
+        habit = null;
+        habitAt = T + rnd(5, 13);
+      } else if (habit.k === "yawn") {
+        want = Math.min(1, e * 1.3);
+        squint = e > 0.45;
+        B.head.rotation.x -= e * 0.34;
+      } else if (habit.k === "shake") {
+        // встряхивается от носа к хвосту
+        const w0 = (d: number) => Math.sin(T * 34 - d) * Math.max(0, Math.sin(Math.min(1, Math.max(0, k * 1.35 - d * 0.12)) * Math.PI));
+        B.head.rotation.z += w0(0) * 0.3;
+        B.body.rotation.z += w0(1) * 0.15;
+        B.earL.rotation.z += w0(0.6) * 0.5;
+        B.earR.rotation.z += w0(0.6) * 0.5;
+        B.tail1.rotation.y += w0(1.8) * 0.35;
+        B.tail2.rotation.y += w0(2.4) * 0.5;
+        squint = e > 0.2;
+      } else if (habit.k === "stretch") {
+        if (plan.gait === "quad") {
+          // передние лапы вперёд, корма вверх
+          B.body.rotation.x += 0.26 * e;
+          B.legFL.rotation.x -= 0.85 * e;
+          B.legFR.rotation.x -= 0.85 * e;
+          B.legBL.rotation.x -= 0.26 * e;
+          B.legBR.rotation.x -= 0.26 * e;
+          B.head.rotation.x -= 0.4 * e;
+          B.tail1.rotation.x -= 0.3 * e;
+        } else {
+          B.body.scale.y *= 1 + 0.07 * e;
+          B.head.rotation.x -= 0.24 * e;
+          if (B.armL) (B.armL.rotation.z -= 1.9 * e), (B.armR.rotation.z += 1.9 * e);
+        }
+        squint = e > 0.6;
+      } else if (habit.k === "sniff") {
+        B.head.rotation.x += 0.3 * e + Math.sin(T * 17) * 0.045 * e;
+        B.head.position.z = restHead.z + (0.03 + Math.sin(T * 17) * 0.012) * e;
+      } else if (habit.k === "nod") {
+        B.head.rotation.z += e * 0.3;
+        B.earL.rotation.z += e * 0.2;
+      } else {
+        // погоня за своим хвостом
+        B.root.rotation.y = k * k * (3 - 2 * k) * Math.PI * 4;
+        B.head.rotation.y += 0.6 * e;
+        B.tail1.rotation.y -= 0.6 * e;
+        B.body.position.y += Math.abs(Math.sin(T * 13)) * 0.05 * e;
+      }
+    }
+    if (habit?.k !== "sniff") B.head.position.z = restHead.z;
     // эмоции
     if (em) {
       const dur = { wave: 1.8, dance: 4, jump: 0.8, sit: 6, love: 1.8, spin: 0.9, sleep: 7 }[em.k];
@@ -979,7 +1123,21 @@ export function buildPet3D(dna: number[], stage: number, form = 0, outfit: Outfi
       if (q > 0.16) blinkAt = T + (Math.random() < 0.2 ? 0.12 : rnd(1.8, 5));
       if (em?.k === "love" || em?.k === "dance") lid = Math.min(lid, 0.5);
     }
-    for (const e of eyes) e.scale.y = lid;
+    if (squint) lid = Math.min(lid, 0.3);
+    // от счастья глаза превращаются в дуги
+    const glad = !shut && (em?.k === "love" || em?.k === "dance" || (em?.k === "jump" && T - em.t0 > 0.1));
+    for (const e of eyes) (e.scale.y = lid), (e.visible = !glad);
+    for (const e of smiles) e.visible = glad;
+    // рот: говорит, зевает, радуется
+    if (T < talkTill) want = Math.max(want, 0.16 + 0.6 * Math.abs(Math.sin(T * 11.3) * Math.sin(T * 6.1 + 1)));
+    else if (glad) want = Math.max(want, 0.75);
+    else if (run > 0.5) want = Math.max(want, 0.35);
+    open += (want - open) * Math.min(1, dt * 18);
+    if (gap) {
+      gap.visible = open > 0.04;
+      gap.scale.set(0.72 + open * 0.28, Math.max(0.05, open), 1);
+    }
+    if (jaw) jaw.rotation.x = Math.PI - 0.5 + open * 0.55;
     for (const o of spin) o.rotation.y = T * o.userData.w;
     flames.forEach((f, i) => f.scale.set(1 + Math.sin(T * 11 + i) * 0.08, 1 + Math.sin(T * 14 + i * 2) * 0.17, 1));
     if (halo) halo.position.y = plan.hatY + (outfit.hat ? 0.52 : 0.27) + Math.sin(T * 1.6) * 0.02;
@@ -1003,6 +1161,8 @@ export function buildPet3D(dna: number[], stage: number, form = 0, outfit: Outfi
     height: height * scale,
     update,
     emote: (k) => (emoteReq = k),
+    talk: (sec) => (talkTill = clock + sec),
+    shake: () => (habit = { k: "shake", t0: clock }),
     dispose: () => {
       geos.forEach((g) => g.dispose());
       mats.forEach((m) => m.dispose());

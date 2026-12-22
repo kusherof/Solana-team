@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Деплой программ Glimmo в devnet без ручных шагов (его запускает GitHub Actions, см. .github/workflows/glimmo-devnet.yml).
 # PROGRAM=glimmo (игра, по умолчанию) или PROGRAM=glimmo_social (друзья и чат).
-#  1. Берёт ключ деплоера из кэша или создаёт новый и набирает devnet SOL через airdrop.
+#  1. Берёт ключ деплоера (scripts/deploy-keys.sh) или создаёт новый и набирает devnet SOL через airdrop.
 #  2. Если программы по адресу из declare_id в devnet нет, создаёт новый адрес и прописывает его
 #     в программу, Anchor.toml и IDL сайта. Если есть и наш ключ — её upgrade authority, обновляет код.
 #  3. Собирает программу, деплоит, создаёт игру (devnet-init.ts) и пишет deployments/devnet.json.
@@ -29,7 +29,7 @@ authority_of() { solana program show "$1" --output json 2>/dev/null | grep -oP '
 
 AUTH="$(authority_of "$OLD")"
 if [ -z "$AUTH" ]; then
-  # Программы по старому адресу в devnet нет: создаём (или берём из кэша) ключ нового адреса
+  # Программы по старому адресу в devnet нет: создаём (или берём сохранённый) ключ нового адреса
   [ -f "$PROGRAM_KEY" ] || solana-keygen new --no-bip39-passphrase --silent -o "$PROGRAM_KEY"
   PID="$(solana-keygen pubkey "$PROGRAM_KEY")"
   AUTH="$(authority_of "$PID")"
@@ -87,7 +87,7 @@ if [ "$MODE" != same ]; then
   done
   B="$(bal)"
   if [ "$B" -lt "$NEED" ]; then
-    note "Не хватило devnet SOL: на $ME сейчас $((B / 1000000)) mSOL, нужно $((NEED / 1000000)) mSOL. Кран devnet ограничивает выдачу, пополните адрес на faucet.solana.com и перезапустите workflow (ключ сохраняется в кэше)."
+    note "Не хватило devnet SOL: на $ME сейчас $((B / 1000000)) mSOL, нужно $((NEED / 1000000)) mSOL. Кран devnet ограничивает выдачу, пополните адрес на faucet.solana.com и перезапустите workflow (ключ сохраняется зашифрованным)."
     exit 1
   fi
   TARGET=$([ "$MODE" = new ] && echo "$PROGRAM_KEY" || echo "$PID")

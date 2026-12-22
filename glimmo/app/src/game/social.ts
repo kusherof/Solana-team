@@ -10,6 +10,8 @@ import type { Glimmo } from "../idl/glimmo";
 import { Pet, TxResult, now } from "./model";
 import { RPC_URL, humanError, petPda, toPet } from "./chain";
 import { basePet } from "./demo";
+import { cleanText, safeName } from "./net";
+import { maskLinks } from "./safety";
 
 export type Msg = { mine: boolean; text: string; ts: number };
 export type Player = { addr: string; name: string; bot?: boolean };
@@ -23,6 +25,9 @@ const utf8Len = (s: string) => new TextEncoder().encode(s).length;
 export const textOk = (s: string) => s.trim().length > 0 && utf8Len(s.trim()) <= MAX_TEXT;
 export const nameOk = (s: string) => s.trim().length > 0 && utf8Len(s.trim()) <= MAX_NAME;
 export const shortAddr = (a: string) => `${a.slice(0, 4)}…${a.slice(-4)}`;
+
+/** Имя в блокчейне может быть любым, поэтому чистим его так же, как имена на острове. */
+const chainName = (n: string, addr: string) => safeName(n, MAX_NAME) || shortAddr(addr);
 
 export interface SocialApi {
   kind: "demo" | "chain";
@@ -94,14 +99,14 @@ export class ChainSocial implements SocialApi {
   }
   async players(): Promise<Player[]> {
     const all = await this.program.account.profile.all();
-    for (const p of all) this.names.set(p.account.owner.toBase58(), p.account.name);
-    return all.map((p) => ({ addr: p.account.owner.toBase58(), name: p.account.name })).filter((p) => p.addr !== this.myAddr);
+    for (const p of all) this.names.set(p.account.owner.toBase58(), chainName(p.account.name, p.account.owner.toBase58()));
+    return all.map((p) => ({ addr: p.account.owner.toBase58(), name: chainName(p.account.name, p.account.owner.toBase58()) })).filter((p) => p.addr !== this.myAddr);
   }
   private async nameOf(addrs: string[]) {
     const miss = addrs.filter((a) => !this.names.has(a));
     if (miss.length) {
       const got = await this.program.account.profile.fetchMultiple(miss.map((a) => this.profilePda(new PublicKey(a))));
-      got.forEach((p, i) => p && this.names.set(miss[i], p.name));
+      got.forEach((p, i) => p && this.names.set(miss[i], chainName(p.name, miss[i])));
     }
     return (a: string) => this.names.get(a) ?? shortAddr(a);
   }
@@ -110,7 +115,9 @@ export class ChainSocial implements SocialApi {
     const out: Msg[] = [];
     for (let i = acc.count - n; i < acc.count; i++) {
       const m = acc.messages[i % 16];
-      out.push({ mine: (m.from === 0) === mineIsA, text: new TextDecoder().decode(Uint8Array.from(m.text.slice(0, m.len))), ts: m.ts.toNumber() });
+      const mine = (m.from === 0) === mineIsA;
+      const text = cleanText(new TextDecoder().decode(Uint8Array.from(m.text.slice(0, m.len))), MAX_TEXT);
+      out.push({ mine, text: mine ? text : maskLinks(text), ts: m.ts.toNumber() });
     }
     return out;
   }

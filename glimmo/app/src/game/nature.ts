@@ -255,6 +255,9 @@ export type Shared = {
   uSM: { value: THREE.Texture | null };
   uSMx: { value: THREE.Matrix4 };
   uSMk: { value: number };
+  /** дождь и радуга: 0..1 */
+  uRain: { value: number };
+  uBow: { value: number };
 };
 export const makeShared = (): Shared => ({
   uTime: { value: 0 },
@@ -268,6 +271,8 @@ export const makeShared = (): Shared => ({
   uSM: { value: null },
   uSMx: { value: new THREE.Matrix4() },
   uSMk: { value: 0 },
+  uRain: { value: 0 },
+  uBow: { value: 0 },
 });
 
 /* ---------- время суток ---------- */
@@ -309,7 +314,7 @@ export function makeSky(sh: Shared) {
     fog: false,
     uniforms: u,
     vertexShader: `varying vec3 vD; void main(){ vD = position; vec4 p = projectionMatrix*mat4(mat3(modelViewMatrix))*vec4(position,1.0); gl_Position = p.xyww; }`,
-    fragmentShader: `varying vec3 vD; uniform vec3 top, mid, hor, uSun, uSunC, uFog; uniform float uTime, uNight, moon;\n${GLNOISE}
+    fragmentShader: `varying vec3 vD; uniform vec3 top, mid, hor, uSun, uSunC, uFog; uniform float uTime, uNight, moon, uRain, uBow;\n${GLNOISE}
     void main(){ vec3 d = normalize(vD); float y = d.y;
       vec3 c = mix(hor, mid, smoothstep(0.0,0.28,y)); c = mix(c, top, smoothstep(0.18,0.75,y));
       c = mix(c, uFog, smoothstep(0.05,-0.06,y));
@@ -327,10 +332,15 @@ export function makeSky(sh: Shared) {
       float band = vfbm(vec2(ax*0.9+uTime*0.015, az*0.35)); float cur = exp(-pow((az+1.7+sin(ax*1.4+uTime*0.06)*0.5+band*0.9)*1.5,2.0));
       c += (vec3(0.15,0.95,0.7)*cur*0.5 + vec3(0.6,0.3,1.0)*cur*vn(vec2(ax*6.0,uTime*0.1))*0.4)*uNight*smoothstep(0.05,0.35,y)*smoothstep(0.95,0.4,y);
       // облака
-      vec2 cp = d.xz/(y+0.12)*0.85; float cl = vfbm(cp+uTime*0.006); float cd = smoothstep(0.5,0.78,cl)*smoothstep(0.015,0.2,y);
+      vec2 cp = d.xz/(y+0.12)*0.85; float cl = vfbm(cp+uTime*0.006); float cd = smoothstep(0.5-uRain*0.4,0.78-uRain*0.3,cl)*smoothstep(0.015,0.2,y);
       float lit = smoothstep(0.45,0.8,vfbm(cp+uSun.xz*0.18+uTime*0.006));
       vec3 cc = mix(mix(hor,vec3(1.0),0.55), mix(mid,uFog,0.4), lit); cc = mix(cc, mix(mid,hor,0.35)*1.05, uNight);
       c = mix(c, cc, cd*mix(0.85,0.5,uNight));
+      // радуга встаёт напротив солнца, вторая дуга бледнее
+      vec3 an = normalize(vec3(-uSun.x,-0.12,-uSun.z)); float ba = acos(clamp(dot(d,an),-1.0,1.0)); float bk = (ba-0.66)/0.085; float bk2 = (0.92-ba)/0.1;
+      vec3 sp1 = clamp(vec3(1.5-abs(bk*4.0-3.4), 1.5-abs(bk*4.0-2.1), 1.5-abs(bk*4.0-0.8)),0.0,1.0)*smoothstep(0.0,0.12,bk)*smoothstep(1.0,0.88,bk);
+      vec3 sp2 = clamp(vec3(1.5-abs(bk2*4.0-3.4), 1.5-abs(bk2*4.0-2.1), 1.5-abs(bk2*4.0-0.8)),0.0,1.0)*smoothstep(0.0,0.2,bk2)*smoothstep(1.0,0.8,bk2);
+      c += (sp1*0.5+sp2*0.13)*uBow*(1.0-uNight)*smoothstep(-0.02,0.12,y);
       gl_FragColor = vec4(c,1.0);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
@@ -535,7 +545,9 @@ export function leafMaterial(sh: Shared, glow = 0) {
     // листья освещаются как одна пышная крона, а не как плоские карточки
     s.fragmentShader = s.fragmentShader
       .replace("#include <normal_fragment_begin>", THREE.ShaderChunk.normal_fragment_begin.replace("gl_FrontFacing ? 1.0 : - 1.0", "1.0"))
-      .replace("#include <emissivemap_fragment>", "totalEmissiveRadiance *= diffuseColor.rgb;");
+      .replace("#include <emissivemap_fragment>", "totalEmissiveRadiance *= diffuseColor.rgb;")
+      // листва прямо перед камерой растворяется и не закрывает питомца
+      .replace("#include <alphatest_fragment>", "#include <alphatest_fragment>\n{ float nd = length(vViewPosition); if(nd < 4.5 && fract(52.9829*fract(dot(gl_FragCoord.xy, vec2(0.0671,0.00584)))) > smoothstep(2.2, 4.5, nd)) discard; }");
   };
   m.customProgramCacheKey = () => "leaf";
   return m;

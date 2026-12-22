@@ -5,6 +5,7 @@ import { CopyButton } from "./DevnetGuide";
 import { Pet, Params, TxResult, stageOf } from "../game/model";
 import { Friend, MAX_TEXT, Msg, Player, SocialApi, nameOk, shortAddr, textOk } from "../game/social";
 import { sfx } from "../game/sound";
+import { SECRET_WARN, looksSecret } from "../game/safety";
 
 type Props = {
   api: SocialApi | null;
@@ -125,6 +126,7 @@ export default function Friends({ api, missing, params, busy, act, onTeam, onVie
     });
   const send = (t = text) => {
     if (!chat || !textOk(t) || busy) return;
+    if (looksSecret(t)) return setErr(SECRET_WARN);
     sfx.click();
     doAct("Сообщение", () => api.send(chat, t), () => setText(""));
   };
@@ -285,7 +287,7 @@ export default function Friends({ api, missing, params, busy, act, onTeam, onVie
                 </button>
               </form>
               <p className="muted small chat-foot">
-                {bytes}/{MAX_TEXT} байт{chain && " · хранятся последние 16 сообщений, каждое подписывается в Phantom"}
+                {bytes}/{MAX_TEXT} байт{chain && " · хранятся последние 16 сообщений, каждое подписывается в Phantom. Они лежат в открытом блокчейне: прочитать их может кто угодно"}
               </p>
               <button className="link danger" disabled={busy} onClick={() => doAct("Удалить из друзей", () => api.remove(cur.addr), () => setChat(null))}>
                 Удалить из друзей

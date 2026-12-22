@@ -37,9 +37,11 @@ type Props = StagePet & {
   /** внешний доступ к сцене (сброс вида и т.п.) */
   stageRef?: React.MutableRefObject<PetStage3D | null>;
   label?: string;
+  /** что питомец сейчас говорит: рот двигается, пока звучит реплика */
+  say?: { text: string; key: number } | null;
 };
 
-export function Pet3DView({ dna, stage, form, outfit, className, zoom, autoRotate, sleepy, onTap, reaction, stageRef, label }: Props) {
+export function Pet3DView({ dna, stage, form, outfit, className, zoom, autoRotate, sleepy, onTap, reaction, stageRef, label, say }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const st = useRef<PetStage3D | null>(null);
   const tap = useRef(onTap);
@@ -71,5 +73,9 @@ export function Pet3DView({ dna, stage, form, outfit, className, zoom, autoRotat
   useEffect(() => {
     if (reaction) st.current?.play(reaction.kind);
   }, [reaction?.key]);
+  useEffect(() => {
+    if (say) st.current?.talk(say.text);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [say?.key]);
   return <div ref={host} className={`pet3d ${className ?? ""}`} role="img" aria-label={label ?? "3D-питомец"} />;
 }

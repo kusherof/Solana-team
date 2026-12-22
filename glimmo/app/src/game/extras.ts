@@ -60,7 +60,7 @@ export const ACHIEVEMENTS: Achievement[] = [
 ];
 
 /** Успехи в открытом мире. */
-export type WorldLog = { relics: number[]; zones: string[]; day: string; shards: number; todayZones: string[]; chestDay: string };
+export type WorldLog = { relics: number[]; zones: string[]; day: string; shards: number; todayZones: string[]; chestDay: string; /** пойманные виды рыб, улов и голы за сегодня, лучший забег */ fish: string[]; catches: number; goals: number; best: number; raceDay: string; whale: boolean };
 export type Extras = {
   world: WorldLog;
   crystals: number;
@@ -97,7 +97,7 @@ function rollQuests(day: string): Quest[] {
 }
 
 const fresh = (): Extras => ({
-  world: { relics: [], zones: [], day: today(), shards: 0, todayZones: [], chestDay: "" },
+  world: { relics: [], zones: [], day: today(), shards: 0, todayZones: [], chestDay: "", fish: [], catches: 0, goals: 0, best: 0, raceDay: "", whale: false },
   crystals: 20,
   day: today(),
   quests: rollQuests(today()),
@@ -117,11 +117,13 @@ const fresh = (): Extras => ({
 export function loadExtras(key: string): Extras {
   let e: Extras;
   try {
-    e = { ...fresh(), ...JSON.parse(localStorage.getItem(key) || "null") };
+    const old = JSON.parse(localStorage.getItem(key) || "null");
+    e = { ...fresh(), ...old };
+    e.world = { ...fresh().world, ...old?.world };
   } catch {
     e = fresh();
   }
-  if (e.world.day !== today()) e = { ...e, world: { ...e.world, day: today(), shards: 0, todayZones: [] } };
+  if (e.world.day !== today()) e = { ...e, world: { ...e.world, day: today(), shards: 0, todayZones: [], catches: 0, goals: 0 } };
   if (e.day !== today()) e = { ...e, day: today(), quests: rollQuests(today()) };
   return e;
 }
@@ -161,8 +163,14 @@ export const RELIC_REWARD = 15;
 /** Осколки: +1 💎 за каждые 3, не больше 90 осколков в день. */
 export const SHARD_CAP = 90;
 export const skyChestReady = (e: Extras) => e.world.chestDay !== today();
+/** Новый вид рыбы, первый забег дня, кристаллы за улов и голы (не больше стольких раз в день). */
+export const NEW_FISH = 5;
+export const RACE_REWARD = 10;
+export const CATCH_CAP = 15;
+export const GOAL_CAP = 5;
+export type WorldAct = { shard: true } | { zone: string } | { relic: number } | { chest: true } | { fish: string; gems: number } | { race: number } | { goal: true } | { whale: true };
 export type WorldGain = { e: Extras; gems: number; done: Quest[] };
-export function worldEvent(e: Extras, ev: { shard: true } | { zone: string } | { relic: number } | { chest: true }): WorldGain {
+export function worldEvent(e: Extras, ev: WorldAct): WorldGain {
   const w = { ...e.world };
   let gems = 0;
   let done: Quest[] = [];
@@ -185,6 +193,23 @@ export function worldEvent(e: Extras, ev: { shard: true } | { zone: string } | {
       w.relics = [...w.relics, ev.relic];
       gems = RELIC_REWARD;
     }
+  } else if ("fish" in ev) {
+    if (w.catches < CATCH_CAP) gems = ev.gems;
+    w.catches++;
+    if (!w.fish.includes(ev.fish)) {
+      w.fish = [...w.fish, ev.fish];
+      gems += NEW_FISH;
+    }
+  } else if ("race" in ev) {
+    if (w.raceDay !== today()) gems = RACE_REWARD;
+    w.raceDay = today();
+    w.best = w.best ? Math.min(w.best, ev.race) : ev.race;
+  } else if ("goal" in ev) {
+    if (w.goals < GOAL_CAP) gems = 1;
+    w.goals++;
+  } else if ("whale" in ev) {
+    if (!w.whale) gems = 10;
+    w.whale = true;
   } else if (skyChestReady(e)) {
     w.chestDay = today();
     gems = SKY_REWARD;

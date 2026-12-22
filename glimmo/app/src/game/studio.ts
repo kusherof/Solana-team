@@ -100,7 +100,7 @@ function next() {
       const pet = buildPet3D(w.p.dna, w.p.stage, w.p.form ?? 0, w.p.outfit ?? {}, "mid");
       pet.root.rotation.y = 0.42;
       st.s.add(pet.root);
-      pet.update({ t: 3, dt: 0.02 });
+      pet.update({ t: 3, dt: 0.02, look: [0, 0], busy: true });
       const h = Math.max(1.15, pet.height + (w.p.outfit?.hat ? 0.22 : 0.08));
       const d = (h / 2 + 0.12) / Math.tan((13 * Math.PI) / 180) + 0.5;
       st.c.position.set(0, h * 0.5 + 0.45, d);

@@ -5,13 +5,17 @@ import { has3D } from "./Pet3D";
 import { Pet, Params, TxResult, now, stageOf } from "../game/model";
 import { basePet } from "../game/demo";
 import { BOTS, Friend, Msg, SocialApi, botPets, botReply, shortAddr, textOk } from "../game/social";
-import { Extras, Outfit, SHARD_CAP, skyChestReady } from "../game/extras";
+import { Extras, Outfit, SHARD_CAP, WorldAct, skyChestReady } from "../game/extras";
 import { Avatar, Controls, Near, Quality, RELICS, World3D } from "../game/world3d";
 import { ZONES, ZoneId, terrainPicture } from "../game/nature";
 import { Channel, MAX_CHAT, NetState, Profile, WorldNet, cleanText, tidy } from "../game/net";
 import type { Emote } from "../game/pet3d";
 import { SPECIES, lookOf } from "../game/species";
+import { FISH, Fish } from "../game/life";
 import { sfx } from "../game/sound";
+import { Identity, freshIdentity, makeProof, myIdentity, saveIdentity } from "../game/identity";
+import { Block, SECRET_WARN, isBait, isBlocked, looksSecret, readBlocks, writeBlocks } from "../game/safety";
+import { useWallet } from "@solana/wallet-adapter-react";
 import { IS_MOBILE } from "./DevnetGuide";
 
 type Props = {
@@ -24,13 +28,15 @@ type Props = {
   api: SocialApi | null;
   busy: boolean;
   act: (label: string, f: () => Promise<TxResult>, after?: () => void) => Promise<void>;
-  onEvent: (ev: { shard: true } | { zone: string } | { relic: number } | { chest: true }) => number;
+  onEvent: (ev: WorldAct) => number;
   onTalk: () => void;
   onExit: (to: "home" | "arena" | "shop") => void;
   onTeam: (pet: Pet, owner: string) => void;
   onView: (pet: Pet) => void;
 };
-type Line = { id: number; from: string; who: string; text: string; ch: Channel | "sys"; mine?: boolean; bot?: boolean };
+type Line = { id: number; from: string; who: string; text: string; ch: Channel | "sys"; mine?: boolean; bot?: boolean; ok?: boolean; /** предупреждение о мошенниках в этой вкладке */ warn?: Channel };
+/** Кто может писать личные сообщения: все, только с подтверждённым кошельком или никто. */
+type PmFrom = "all" | "ok" | "none";
 type Tab = "world" | "near" | "pm";
 type Card = { id: string; bot: boolean; p: Profile; seed?: number };
 
@@ -44,6 +50,7 @@ const EMOTES: [Emote, string, string][] = [
 ];
 const HOMES: ZoneId[] = ["plaza", "forest", "sakura", "lake", "beach", "crystal"];
 const NEAR = 16;
+const WARN_BAIT = "⚠️ Осторожно: секретную фразу и ключи не спрашивает никто, даже мы. Не вводите их нигде и не подписывайте то, что просят в чате.";
 /** Настройки управления хранятся в браузере. */
 function readControls(): Controls {
   try {
@@ -78,6 +85,11 @@ function gossip(i: number, found: number[]): string {
   const left = RELICS.map((r, k) => ({ ...r, k })).filter((r) => !found.includes(r.k));
   const tips = [
     ...left.map((r) => `Говорят, золотой Глимм спрятан ${r.hint}.`),
+    "На причале у озера клюёт. В дождь и ночью попадаются особенные рыбы!",
+    "Прыгни на большой гриб в лесу: он подбросит до самых крон.",
+    "Пробегись по цветным плиткам у Древа, они поют.",
+    "На лужайке у пляжа есть мяч и ворота. Забьёшь?",
+    "Постой у моря подольше: иногда показывается кит.",
     "На парящих островах стоит сундук. Он полон каждый день!",
     "Пробел дважды — и прыгнешь ещё выше.",
     "Три осколка дают один кристалл, а на кристаллы в лавке есть наряды.",
@@ -99,11 +111,41 @@ export default function World(props: Props) {
     if (!player) api?.myName().then((n) => n && setPlayer((c) => c || cleanText(n, 20))).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api]);
+  /* личность и подтверждение кошелька */
+  const { signMessage } = useWallet();
+  const wallet = mode === "chain" ? api?.myAddr : undefined;
+  const [who, setWho] = useState<Identity | null>(null);
+  const [showAddr, setShowAddr] = useState(() => read("glimmo-world-addr") !== "0");
+  const [proving, setProving] = useState("");
+  useEffect(() => {
+    let on = true;
+    myIdentity()
+      .catch(freshIdentity)
+      .then((w) => on && setWho(w))
+      .catch(() => {});
+    return () => void (on = false);
+  }, []);
+  // за час до конца срока просим подтвердить заново
+  const proven = !!wallet && who?.proof?.a === wallet && who.proof.t > Date.now() + 3600_000;
+  const prove = async () => {
+    if (!who || !wallet || !signMessage) return;
+    setProving("wait");
+    try {
+      const next = { ...who, proof: await makeProof(who.id, wallet, signMessage) };
+      await saveIdentity(next);
+      setWho(next);
+      setShowAddr(true);
+      setProving("");
+      sfx.level();
+    } catch {
+      setProving("Не получилось: подпись отклонена или кошелёк не ответил. Можно играть и без неё.");
+    }
+  };
   const me = useMemo<Profile>(() => {
     const p = own.find((x) => x.key === pick);
     const a = p ? { name: p.name, dna: Array.from(p.dna), stage: Math.max(1, stageOf(p, params)), form: p.form, outfit: outfits[p.key] ?? {}, level: p.level } : GUEST;
-    return { ...a, player: cleanText(player, 20) || a.name, addr: mode === "chain" ? api?.myAddr : undefined };
-  }, [pick, player, own, params, outfits, mode, api]);
+    return { ...a, player: cleanText(player, 20) || a.name, addr: proven && showAddr ? wallet : undefined };
+  }, [pick, player, own, params, outfits, proven, showAddr, wallet]);
 
   if (!has3D())
     return (
@@ -114,7 +156,7 @@ export default function World(props: Props) {
         </div>
       </main>
     );
-  if (inside) return <Island {...props} me={me} online={online} onLeave={() => setInside(false)} />;
+  if (inside) return <Island {...props} me={me} who={who} online={online && !!who} onLeave={() => setInside(false)} />;
 
   return (
     <main className="view world-gate">
@@ -160,16 +202,39 @@ export default function World(props: Props) {
             <b>Играть вместе с другими</b>
             <small className="muted">
               Игроки не видят IP-адреса друг друга: связь идёт через публичный сервер, и адрес виден только ему. Чаты «Мир» и «Рядом» открытые, личные сообщения шифруются.
-              {mode === "chain" && " Адрес вашего кошелька виден всем на острове, чтобы вас могли добавить в друзья."} Без галочки остров будет только вашим.
+              {" "}Без галочки остров будет только вашим.
             </small>
           </span>
         </label>
+        {wallet && online && (
+          <div className={`gate-proof ${proven ? "ok" : ""}`}>
+            {proven ? (
+              <>
+                <b>✓ Кошелёк {shortAddr(wallet)} подтверждён</b>
+                <label>
+                  <input type="checkbox" checked={showAddr} onChange={(e) => setShowAddr(e.target.checked)} />
+                  <small>Показывать адрес на острове, чтобы меня могли добавить в друзья</small>
+                </label>
+              </>
+            ) : (
+              <>
+                <b>Подтвердите, что кошелёк ваш</b>
+                <small className="muted">Рядом с именем появится ✓, и вас смогут добавить в друзья. Это бесплатная подпись раз в неделю, не транзакция. Без неё адрес никто не увидит.</small>
+                <button type="button" className="btn btn-ghost small" disabled={!signMessage || !who || proving === "wait"} onClick={prove}>
+                  {proving === "wait" ? "Ждём кошелёк…" : "Подтвердить в кошельке"}
+                </button>
+                {proving && proving !== "wait" && <small className="err">{proving}</small>}
+              </>
+            )}
+          </div>
+        )}
         <button
           className="btn btn-big btn-play"
           onClick={() => {
             sfx.click();
             write("glimmo-world-name", player.trim());
             write("glimmo-world-online", online ? "1" : "0");
+            write("glimmo-world-addr", showAddr ? "1" : "0");
             setInside(true);
           }}
         >
@@ -182,7 +247,7 @@ export default function World(props: Props) {
 
 let lineId = 1;
 
-function Island({ me, online, ex, mode, api, busy, act, onEvent, onTalk, onExit, onTeam, onView, onLeave, pets, params, outfits }: Props & { me: Profile; online: boolean; onLeave: () => void }) {
+function Island({ me, who, online, ex, mode, api, busy, act, onEvent, onTalk, onExit, onTeam, onView, onLeave, pets, params, outfits }: Props & { me: Profile; who: Identity | null; online: boolean; onLeave: () => void }) {
   const host = useRef<HTMLDivElement>(null);
   const world = useRef<World3D | null>(null);
   const net = useRef<WorldNet | null>(null);
@@ -210,11 +275,32 @@ function Island({ me, online, ex, mode, api, busy, act, onEvent, onTalk, onExit,
     world.current?.setControls(ctl);
   }, [ctl]);
   const [gain, setGain] = useState<{ text: string; key: number } | null>(null);
+  const [rod, setRod] = useState<"wait" | "bite" | null>(null);
+  const [run, setRun] = useState<{ t: number; at: number; of: number } | null>(null);
+  const [caught, setCaught] = useState<{ f: Fish; gems: number; fresh: boolean } | null>(null);
+  const [sky, setSky] = useState("");
+  useEffect(() => {
+    const i = setInterval(() => {
+      const w = world.current?.life.weather;
+      setSky(w && w.rain > 0.3 ? "🌧️" : w && w.bow > 0.3 && !world.current!.life.night ? "🌈" : "");
+    }, 1500);
+    return () => clearInterval(i);
+  }, []);
+  useEffect(() => {
+    if (!caught) return;
+    const t = setTimeout(() => setCaught(null), 3600);
+    return () => clearTimeout(t);
+  }, [caught]);
   const [friends, setFriends] = useState<Friend[]>([]);
-  const muted = useRef(new Set<string>());
+  const [blocks, setBlocks] = useState<Block[]>(readBlocks);
+  const blocked = useRef(blocks);
+  blocked.current = blocks;
+  useEffect(() => writeBlocks(blocks), [blocks]);
+  const [pmFrom, setPmFrom] = useState<PmFrom>(() => (["all", "ok", "none"].includes(read("glimmo-pm-from") ?? "") ? (read("glimmo-pm-from") as PmFrom) : "all"));
+  useEffect(() => write("glimmo-pm-from", pmFrom), [pmFrom]);
   const talkN = useRef(Math.floor(Math.random() * 8));
-  const cb = useRef({ onEvent, onExit, onTalk, ex, people, card, chatOpen, tab, pm });
-  cb.current = { onEvent, onExit, onTalk, ex, people, card, chatOpen, tab, pm };
+  const cb = useRef({ onEvent, onExit, onTalk, ex, people, card, chatOpen, tab, pm, pmFrom });
+  cb.current = { onEvent, onExit, onTalk, ex, people, card, chatOpen, tab, pm, pmFrom };
 
   const residents = useMemo(
     () =>
@@ -260,9 +346,38 @@ function Island({ me, online, ex, mode, api, busy, act, onEvent, onTalk, onExit,
             flash(`Золотой Глимм найден! +${g} 💎`);
           },
           onNear: setNear,
+          onFishing: setRod,
+          onCatch: (f) => {
+            if (!f) return flash("Сорвалась! Тяните, как только клюнет");
+            const fresh = !cb.current.ex.world.fish.includes(f.id);
+            const gems = cb.current.onEvent({ fish: f.id, gems: f.gems });
+            sfx.chest();
+            w?.emote("me", "jump");
+            setCaught({ f, gems, fresh });
+          },
+          onRace: (r, done) => {
+            setRun(r);
+            if (!done) return;
+            const best = cb.current.ex.world.best;
+            const g = cb.current.onEvent({ race: done });
+            sfx.win();
+            w?.emote("me", "dance");
+            flash(`Финиш: ${done.toFixed(1)} с${!best || done < best ? " · рекорд!" : ""}${g ? ` +${g} 💎` : ""}`);
+          },
+          onGoal: () => {
+            sfx.win();
+            const g = cb.current.onEvent({ goal: true });
+            flash(`Гол!${g ? ` +${g} 💎` : ""}`);
+          },
+          onWhale: () => {
+            const g = cb.current.onEvent({ whale: true });
+            if (g) flash(`Смотрите на море: кит! +${g} 💎`);
+          },
           onAct: (k) => {
             if (k.kind === "portal") cb.current.onExit("arena");
             else if (k.kind === "shop") cb.current.onExit("shop");
+            else if (k.kind === "fish") w?.fish();
+            else if (k.kind === "race") w?.life.startRace();
             else if (k.kind === "fire") {
               w?.emote("me", "sit");
               net.current?.emote("sit");
@@ -285,8 +400,8 @@ function Island({ me, online, ex, mode, api, busy, act, onEvent, onTalk, onExit,
       if (import.meta.env.DEV) (window as any).__world = w;
       const mate = pets.filter((p) => p.hatched && p.name !== me.name)[0];
       if (mate && !touch) w.setMate({ name: mate.name, dna: Array.from(mate.dna), stage: Math.max(1, stageOf(mate, params)), form: mate.form, outfit: outfits[mate.key] });
-      if (!online) return;
-      n = new WorldNet(me, {
+      if (!online || !who) return;
+      n = new WorldNet(me, who, {
         onState: setState,
         onJoin: (id, p, at) => {
           const fresh = !(id in cb.current.people);
@@ -306,12 +421,17 @@ function Island({ me, online, ex, mode, api, busy, act, onEvent, onTalk, onExit,
         },
         onMove: (id, p) => w!.movePlayer(id, p),
         onChat: (id, ch, t) => {
-          if (muted.current.has(id)) return;
-          push({ from: id, who: cb.current.people[id]?.player ?? "Игрок", ch, text: t });
+          const from = cb.current.people[id];
+          const f = cb.current.pmFrom;
+          // если вы сами открыли разговор с игроком, его ответ придёт всегда
+          if (ch === "pm" && f !== "all" && !(f === "ok" && from?.addr) && cb.current.pm !== `p:${id}`) return;
+          push({ from: id, who: from?.player ?? "Игрок", ch, text: t, ok: !!from?.addr });
+          if (isBait(t)) push({ from: id, who: "", ch: "sys", text: WARN_BAIT, warn: ch });
           if (ch !== "pm") w!.say(id, t);
           else sfx.pat();
         },
-        onEmote: (id, k) => !muted.current.has(id) && w!.emote(id, k),
+        onEmote: (id, k) => w!.emote(id, k),
+        blocked: (id, addr) => isBlocked(blocked.current, id, addr),
       });
       net.current = n;
       n.startPose(() => w!.myPose());
@@ -320,7 +440,7 @@ function Island({ me, online, ex, mode, api, busy, act, onEvent, onTalk, onExit,
     // жители иногда говорят вслух
     const chatter = setInterval(() => {
       const c = world.current && residents.filter((r) => world.current!.distTo(r.id) < 20);
-      if (c?.length && Math.random() < 0.5) world.current!.say(c[Math.floor(Math.random() * c.length)].id, ["Какой сегодня закат!", "Ла-ла-ла…", "Видели? Осколок блестит!", "Хорошо у нас на острове", "Привет, привет!"][Math.floor(Math.random() * 5)]);
+      if (c?.length && Math.random() < 0.5) world.current!.say(c[Math.floor(Math.random() * c.length)].id, (world.current.life.weather.rain > 0.3 ? ["Ой, дождик!", "Скоро будет радуга", "В дождь отлично клюёт", "Лапы мокрые…"] : ["Какая красота вокруг!", "Ла-ла-ла…", "Видели? Осколок блестит!", "Хорошо у нас на острове", "Привет, привет!", "Кто на забег?"]).sort(() => Math.random() - 0.5)[0]);
     }, 9000);
     document.body.classList.add("in-world");
     return () => {
@@ -373,6 +493,15 @@ function Island({ me, online, ex, mode, api, busy, act, onEvent, onTalk, onExit,
     world.current?.greet(id);
     setCard({ id, bot: !!r, p: r ? { ...p, addr: r.bot.addr } : p });
   }
+  const block = (c: Card) => {
+    blocked.current = [...blocks, { id: c.id, addr: c.p.addr, name: c.p.player }];
+    setBlocks(blocked.current);
+    net.current?.block(c.id);
+    setLines((l) => l.filter((x) => x.from !== c.id));
+    push({ from: "me", who: "", ch: "sys", text: `${c.p.player}: игрок заблокирован. Вернуть можно в настройках (?)` });
+    if (pm === `p:${c.id}`) setPm(null);
+    setCard(null);
+  };
   const asPet = (c: Card): Pet => {
     const p = basePet(900000 + Math.floor(Math.random() * 90000), c.p.name, c.p.dna, now());
     return { ...p, key: `world-${c.id}`, level: c.p.level, form: c.p.form, mood: 85, owner: c.p.addr ?? c.id };
@@ -392,6 +521,7 @@ function Island({ me, online, ex, mode, api, busy, act, onEvent, onTalk, onExit,
     e?.preventDefault();
     const t = tidy(cleanText(text, MAX_CHAT));
     if (!t) return;
+    if (looksSecret(text)) return setWarn(SECRET_WARN);
     const w = world.current;
     if (tab === "pm") {
       if (!pm) return;
@@ -500,7 +630,7 @@ function Island({ me, online, ex, mode, api, busy, act, onEvent, onTalk, onExit,
         </button>
         <div className="w-pill">
           <span>
-            {z.icon} {z.name}
+            {z.icon} {z.name} {sky}
           </span>
           <small className={`w-net s-${state}`}>
             {!online ? "один на острове" : state === "on" ? (count ? `в сети ещё ${count}` : "вы первый, ждём гостей") : state === "error" ? "сеть недоступна" : "ищу игроков…"}
@@ -516,6 +646,9 @@ function Island({ me, online, ex, mode, api, busy, act, onEvent, onTalk, onExit,
           </span>
           <span title="Осколки за сегодня: каждые 3 дают кристалл">
             🔹 {Math.min(ex.world.shards, SHARD_CAP)}/{SHARD_CAP}
+          </span>
+          <span title="Пойманные виды рыб">
+            🎣 {ex.world.fish.length}/{FISH.length}
           </span>
           <span title="Небесный сундук">{skyChestReady(ex) ? "🎁 на небе" : "🎁 ✓"}</span>
         </div>
@@ -533,9 +666,28 @@ function Island({ me, online, ex, mode, api, busy, act, onEvent, onTalk, onExit,
         </div>
       )}
 
-      {near && !card && (
-        <button className="w-act" onClick={() => world.current?.act()}>
-          {!touch && <kbd>E</kbd>} {actLabel}
+      {run && (
+        <div className="w-run" role="timer">
+          <b>{run.t.toFixed(1)}</b> с · огонёк {run.at + 1}/{run.of}
+          <button onClick={() => world.current?.life.stopRace()} aria-label="Закончить забег">
+            ✕
+          </button>
+        </div>
+      )}
+      {caught && (
+        <div className="w-fish" role="status">
+          <i>{caught.f.icon}</i>
+          <b>{caught.f.name}</b>
+          <span>
+            {caught.fresh ? "Новый вид в коллекции! " : ""}
+            {caught.gems ? `+${caught.gems} 💎` : "на сегодня улов уже полный"}
+          </span>
+        </div>
+      )}
+
+      {(near || rod) && !card && (
+        <button className={`w-act ${rod === "bite" ? "bite" : ""}`} onClick={() => world.current?.act()}>
+          {!touch && <kbd>E</kbd>} {rod === "bite" ? "Клюёт! Тяни!" : rod ? "Ждём поклёвку…" : actLabel}
         </button>
       )}
 
@@ -569,9 +721,9 @@ function Island({ me, online, ex, mode, api, busy, act, onEvent, onTalk, onExit,
                     items={
                       pm.startsWith("f:")
                         ? pmMsgs.map((m, i) => ({ id: i, from: "", who: m.mine ? me.player : mates.find((f) => f.addr === pm.slice(2))?.name ?? "Друг", text: m.text, ch: "pm" as const, mine: m.mine }))
-                        : lines.filter((l) => l.ch === "pm" && l.from === pm.slice(2))
+                        : lines.filter((l) => (l.ch === "pm" || l.warn === "pm") && l.from === pm.slice(2))
                     }
-                    empty={mode === "chain" && pm.startsWith("f:") ? "Сообщения друзьям хранятся в блокчейне: каждое подписывается в Phantom." : "Напишите первым!"}
+                    empty={mode === "chain" && pm.startsWith("f:") ? "Сообщения друзьям хранятся в блокчейне, и прочитать их может кто угодно. Не пишите ничего личного." : "Напишите первым!"}
                   />
                 </>
               ) : (
@@ -592,7 +744,7 @@ function Island({ me, online, ex, mode, api, busy, act, onEvent, onTalk, onExit,
               )
             ) : (
               <Lines
-                items={lines.filter((l) => l.ch === tab || (tab === "world" && l.ch === "sys"))}
+                items={lines.filter((l) => l.ch === tab || (l.warn ? l.warn === tab : tab === "world" && l.ch === "sys"))}
                 empty={tab === "world" ? "Сообщения увидят все на острове." : "Услышат те, кто в нескольких шагах. Жители тоже отвечают."}
                 onWho={(id) => id !== "me" && openCard(id)}
               />
@@ -656,7 +808,7 @@ function Island({ me, online, ex, mode, api, busy, act, onEvent, onTalk, onExit,
           <PetSvg dna={card.p.dna} stage={card.p.stage} form={card.p.form} outfit={card.p.outfit} mood={90} size={104} />
           <div className="w-card-info">
             <b>
-              {card.p.player} {card.bot && <em>житель · бот</em>}
+              {card.p.player} {card.bot ? <em>житель · бот</em> : card.p.addr && <em className="ok">✓ кошелёк</em>}
             </b>
             <span>
               {card.p.name} · {sp.name} · ур. {card.p.level}
@@ -704,16 +856,8 @@ function Island({ me, online, ex, mode, api, busy, act, onEvent, onTalk, onExit,
               🔍 Рассмотреть
             </button>
             {!card.bot && (
-              <button
-                className="btn btn-ghost small"
-                onClick={() => {
-                  muted.current.add(card.id);
-                  setLines((c) => c.filter((l) => l.from !== card.id));
-                  push({ from: "me", who: "", ch: "sys", text: `${card.p.player}: сообщения скрыты` });
-                  setCard(null);
-                }}
-              >
-                🔕 Скрыть
+              <button className="btn btn-ghost small danger" onClick={() => block(card)} title="Исчезнет с острова и не сможет вам писать, в том числе при следующих входах">
+                🚫 Заблокировать
               </button>
             )}
           </div>
@@ -747,7 +891,7 @@ function Island({ me, online, ex, mode, api, busy, act, onEvent, onTalk, onExit,
                 <li>🎮 Геймпад тоже работает</li>
               </ul>
             )}
-            <p className="muted small">Цели: 8 золотых Глиммов, голубые осколки и небесный сундук, который полон каждый день.</p>
+            <p className="muted small">Цели: 8 золотых Глиммов, осколки, небесный сундук, 8 видов рыб, забег по огонькам и голы на лужайке.</p>
             <fieldset className="w-set">
               <legend>Настройки</legend>
               <label>
@@ -768,6 +912,28 @@ function Island({ me, online, ex, mode, api, busy, act, onEvent, onTalk, onExit,
                   ))}
                 </div>
               </div>
+              <div>
+                <span>Кто может писать мне лично</span>
+                <div className="seg">
+                  {(["all", "ok", "none"] as PmFrom[]).map((q) => (
+                    <button key={q} type="button" className={pmFrom === q ? "on" : ""} aria-pressed={pmFrom === q} onClick={() => setPmFrom(q)}>
+                      {{ all: "Все", ok: "Только ✓", none: "Никто" }[q]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {blocks.length > 0 && (
+                <div className="w-blocks">
+                  <span>Заблокированы</span>
+                  <div>
+                    {blocks.map((b) => (
+                      <button key={b.id} type="button" onClick={() => setBlocks((c) => c.filter((x) => x.id !== b.id))} aria-label={`Разблокировать: ${b.name}`}>
+                        {b.name} ✕
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </fieldset>
             <button className="btn btn-play" autoFocus onClick={closeHelp}>
               Гулять!
@@ -789,7 +955,7 @@ function Lines({ items, empty, onWho }: { items: Line[]; empty: string; onWho?: 
       {!items.length && <p className="muted small">{empty}</p>}
       {items.map((l) =>
         l.ch === "sys" ? (
-          <p key={l.id} className="muted small">
+          <p key={l.id} className={l.warn ? "w-bait small" : "muted small"}>
             {l.text}
           </p>
         ) : (
@@ -797,6 +963,7 @@ function Lines({ items, empty, onWho }: { items: Line[]; empty: string; onWho?: 
             <button onClick={() => onWho?.(l.from)} disabled={!onWho || l.mine}>
               {l.who}
               {l.bot && <em>бот</em>}
+              {l.ok && <em className="ok" title="Кошелёк подтверждён">✓</em>}
             </button>{" "}
             {l.text}
           </p>
@@ -870,6 +1037,14 @@ function MiniMap({ world, open, onToggle, onGo }: { world: React.MutableRefObjec
       const w = world.current;
       if (!w) return;
       const to = (v: number) => ((v + MAP / 2) / MAP) * S;
+      const go = w.raceSpot();
+      if (go) {
+        g.strokeStyle = "#ffc24a";
+        g.lineWidth = 5;
+        g.beginPath();
+        g.arc(to(go.x), to(go.z), 11, 0, 7);
+        g.stroke();
+      }
       for (const u of w.map()) {
         if (u.kind === "mate") continue;
         g.save();

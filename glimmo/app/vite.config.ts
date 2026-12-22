@@ -1,10 +1,42 @@
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 
-export default defineConfig({
-  base: "./",
-  plugins: [react()],
-  define: { "process.env": {}, global: "globalThis" },
-  resolve: { alias: { buffer: "buffer/" } },
-  optimizeDeps: { include: ["buffer"] },
+/** Политика безопасности страницы: чужой код не запустится, а данные не уйдут никуда, кроме сети Solana и сервера мира. */
+function csp(env: Record<string, string>) {
+  const rpc = new URL(env.VITE_RPC_URL || "https://api.devnet.solana.com");
+  const local = rpc.hostname === "localhost";
+  const relays = env.VITE_RELAY ? env.VITE_RELAY.split(",").map((s) => new URL(s.trim()).origin) : ["wss://broker.emqx.io:8084", "wss://broker.hivemq.com:8884"];
+  const connect = ["'self'", rpc.origin, local ? "ws://localhost:*" : `wss://${rpc.host}`, ...relays, "ws://localhost:*"]; // ws://localhost — связь с кошельком-приложением на Android
+  const policy = [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' data: https://fonts.gstatic.com",
+    "img-src 'self' data: blob: https:",
+    `connect-src ${[...new Set(connect)].join(" ")} data: blob:`,
+    "worker-src 'self' blob:",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+  ].join("; ");
+  return {
+    name: "glimmo-csp",
+    apply: "build" as const,
+    transformIndexHtml: () => [
+      { tag: "meta", attrs: { "http-equiv": "Content-Security-Policy", content: policy }, injectTo: "head-prepend" as const },
+      { tag: "meta", attrs: { name: "referrer", content: "strict-origin-when-cross-origin" }, injectTo: "head-prepend" as const },
+    ],
+  };
+}
+
+export default defineConfig(({ mode }) => {
+  const env = { ...loadEnv(mode, process.cwd(), "VITE_"), ...process.env } as Record<string, string>;
+  return {
+    base: "./",
+    // демо одним файлом встраивается в чужую страницу и в сеть не ходит, ему политика не нужна
+    plugins: [react(), ...(env.VITE_DEMO_ONLY === "1" ? [] : [csp(env)])],
+    define: { "process.env": {}, global: "globalThis" },
+    resolve: { alias: { buffer: "buffer/" } },
+    optimizeDeps: { include: ["buffer"] },
+  };
 });
