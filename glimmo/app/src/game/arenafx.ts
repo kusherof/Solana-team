@@ -80,7 +80,7 @@ export function makeFlames(at: THREE.Vector3[]) {
     fragmentShader: `varying vec2 vUv; varying float vS; uniform float uT;\n${N}
     void main(){ vec2 p=vec2(vUv.x*2.-1.,vUv.y); float t=uT*1.7+vS;
       p.x+=(f3(vec3(p.x*1.4,p.y*2.6-t*1.6,t*.4+vS))-.5)*1.1*p.y;
-      float n=f3(vec3(p.x*3.2,p.y*2.9-t*2.1,t*.7+vS)); float w=mix(.62,.05,pow(p.y,.75))*smoothstep(-.02,.1,p.y);
+      float n=f3(vec3(p.x*3.2,p.y*2.9-t*2.1,t*.7+vS)); float w=mix(.62,.05,pow(max(p.y,0.),.75))*smoothstep(-.02,.1,p.y);
       float d=smoothstep(w,w*.12,abs(p.x))*smoothstep(1.,.25,p.y+(n-.5)*.9); d*=.45+1.1*n;
       vec3 c=mix(vec3(.8,.07,.0),vec3(1.9,.55,.05),smoothstep(.15,.6,d)); c=mix(c,vec3(2.9,1.75,.55),smoothstep(.62,1.15,d));
       float a=smoothstep(.03,.4,d); gl_FragColor=vec4(c*a,1.);${OUT}}`,
@@ -124,8 +124,8 @@ export function makeShield(color: number) {
     vertexShader: "varying vec3 vP,vN,vV; void main(){ vP=normalize(position); vec4 mv=modelViewMatrix*vec4(position,1.); vN=normalize(normalMatrix*normal); vV=normalize(-mv.xyz); gl_Position=projectionMatrix*mv; }",
     fragmentShader: `uniform float uT,uA,uHit; uniform vec3 uC; varying vec3 vP,vN,vV;
     float hex(vec2 p){ vec2 s=vec2(1.,1.732); vec4 c=floor(vec4(p,p-vec2(.5,1.))/s.xyxy)+.5; vec4 h=vec4(p-c.xy*s,p-(c.zw+.5)*s); vec2 q=dot(h.xy,h.xy)<dot(h.zw,h.zw)?h.xy:h.zw; q=abs(q); return .5-max(dot(q,s*.5),q.x); }
-    void main(){ float f=pow(1.-abs(dot(normalize(vN),normalize(vV))),2.4); vec2 q=vec2(atan(vP.x,vP.z)*3.2,asin(vP.y)*3.6); float e=smoothstep(.07,.01,hex(q*1.6));
-      float d=acos(clamp(vP.z,-1.,1.)); float w=exp(-pow((d-uHit*4.)*4.,2.))*exp(-uHit*2.); float sweep=smoothstep(.25,0.,abs(fract(vP.y*.5-uT*.6)-.5));
+    void main(){ float f=pow(max(1.-abs(dot(normalize(vN),normalize(vV))),0.),2.4); vec2 q=vec2(atan(vP.x,vP.z)*3.2,asin(vP.y)*3.6); float e=smoothstep(.07,.01,hex(q*1.6));
+      float d=acos(clamp(vP.z,-1.,1.)); float w=exp(-pow(abs(d-uHit*4.)*4.,2.))*exp(-uHit*2.); float sweep=smoothstep(.25,0.,abs(fract(vP.y*.5-uT*.6)-.5));
       float a=f*1.1+e*(.13+.5*f+sweep*.3+w*2.)+w*.9; gl_FragColor=vec4(uC*a*1.7*uA,1.);${OUT}}`,
   });
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(1.18, 48, 32), m);
