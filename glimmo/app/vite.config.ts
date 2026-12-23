@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { ViteDevServer, defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import { allArt } from "./src/game/nftart";
+import { OWN_HOSTS } from "./src/game/rpchosts";
 
 /** Политика безопасности страницы: чужой код не запустится, а данные не уйдут никуда, кроме сети Solana и сервера мира. */
 function csp(env: Record<string, string>) {
@@ -11,7 +12,7 @@ function csp(env: Record<string, string>) {
   const relays = env.VITE_RELAY ? env.VITE_RELAY.split(",").map((s) => new URL(s.trim()).origin) : ["wss://broker.emqx.io:8084", "wss://broker.hivemq.com:8884"];
   // запасной сервер для чтения, см. src/game/rpc.ts
   const spare = env.VITE_RPC_URL ? [] : ["https://solana-devnet.api.onfinality.io"];
-  const connect = ["'self'", rpc.origin, ...spare, local ? "ws://localhost:*" : `wss://${rpc.host}`, ...relays, "ws://localhost:*"]; // ws://localhost — связь с кошельком-приложением на Android
+  const connect = ["'self'", rpc.origin, ...spare, ...OWN_HOSTS.flatMap((h) => [`https://*.${h}`, `wss://*.${h}`]), local ? "ws://localhost:*" : `wss://${rpc.host}`, ...relays, "ws://localhost:*"]; // ws://localhost — связь с кошельком-приложением на Android
   const policy = [
     "default-src 'self'",
     "script-src 'self'",

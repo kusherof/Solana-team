@@ -7,6 +7,7 @@ import { Block, readBlocks, writeBlocks } from "../game/safety";
 import { sfx } from "../game/sound";
 import { GpuSteps } from "./GpuHint";
 import { has3D } from "./Pet3D";
+import { OwnServer, ServerStatus } from "./Server";
 
 const touch = typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse)").matches;
 const TABS = [
@@ -201,6 +202,14 @@ function Window({ demo, onReset, onHelp, onTitle }: Props) {
             <>
               <Switch name="Меньше движения" note="Без парящих и мигающих элементов на страницах" value={s.calm} onPick={(calm) => set({ calm })} />
               <Switch name="Тряска камеры в бою" value={s.shake} onPick={(shake) => set({ shake })} />
+              {import.meta.env.VITE_DEMO_ONLY !== "1" && (
+                <Row name="Связь с Solana devnet" note="Если питомцы не загружаются, помогает свой бесплатный сервер">
+                  <div className="srv-box">
+                    <ServerStatus />
+                    <OwnServer />
+                  </div>
+                </Row>
+              )}
               <div className="set-acts">
                 <button className="btn btn-ghost small" onClick={leave(onHelp)}>
                   Правила игры

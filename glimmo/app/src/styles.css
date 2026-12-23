@@ -1251,3 +1251,15 @@ img.pet-photo { animation: photoIn 0.35s ease both; }
   .set-tabs { padding: 0 10px 10px; }
   .set-tabs button { font-size: 11px; }
 }
+
+/* ---------- связь с Solana ---------- */
+.srv-box { display: grid; gap: 10px; min-width: 0; width: min(360px, 100%); }
+.srv { display: grid; gap: 4px; font-size: 13px; text-align: left; overflow-wrap: anywhere; }
+.srv .link-btn { justify-self: start; padding: 4px 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
+.srv-own { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.srv-own input { flex: 1 1 180px; min-width: 0; padding: 11px 14px; border: 1px solid rgba(255, 255, 255, 0.2); border-radius: 12px; background: rgba(0, 0, 0, 0.3); color: #fff; font: inherit; font-size: 16px; }
+.srv-own input::placeholder { color: rgba(255, 255, 255, 0.6); }
+.srv-own small { flex-basis: 100%; text-align: left; }
+.hero .srv, .hero .srv-own { width: min(440px, 100%); margin: 12px auto 0; padding: 12px 14px; border-radius: 14px; background: rgba(28, 16, 74, 0.82); }
+.hero .srv-own { margin-bottom: 16px; }
+.set-row:has(.srv-box) { flex-wrap: wrap; }

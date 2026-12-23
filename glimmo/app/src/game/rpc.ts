@@ -2,19 +2,82 @@
 // (не больше 100 за 10 секунд с одного адреса), поэтому все запросы игры идут через одну очередь:
 // одинаковые объединяются, при перегрузке очередь ждёт, а чтение переходит на запасной сервер.
 import { Connection } from "@solana/web3.js";
+import { OWN_HOSTS } from "./rpchosts";
 
 export const PUBLIC_RPC = "https://api.devnet.solana.com";
 /** Открытый devnet-сервер OnFinality, ключ не нужен. Туда уходит только чтение, транзакции никогда. */
 export const SPARE_RPC = "https://solana-devnet.api.onfinality.io/public";
-export const RPC_URL: string = import.meta.env.VITE_RPC_URL || PUBLIC_RPC;
+
+/* ---------- свой сервер игрока: адрес с ключом хранится только в его браузере ---------- */
+const OWN_KEY = "glimmo-rpc";
+const DEVNET_GENESIS = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG";
+/** Приводит ввод к адресу. Подходит и один ключ Helius без адреса. */
+export function ownUrl(text: string): string | null {
+  const t = text.trim();
+  if (/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(t)) return `https://devnet.helius-rpc.com/?api-key=${t}`;
+  try {
+    const u = new URL(t);
+    // только известные поставщики: чужой сервер мог бы показывать игроку выдуманные данные
+    return u.protocol === "https:" && !u.port && OWN_HOSTS.some((h) => u.hostname.endsWith(`.${h}`)) ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+function readOwn(): string | null {
+  try {
+    return ownUrl(localStorage.getItem(OWN_KEY) ?? "");
+  } catch {
+    return null;
+  }
+}
+/** Записывает свой сервер или убирает его. Действует после перезагрузки страницы. */
+export function saveOwn(url: string | null) {
+  if (url) localStorage.setItem(OWN_KEY, url);
+  else localStorage.removeItem(OWN_KEY);
+}
+export const OWN_RPC = readOwn();
+const BASE_RPC: string = import.meta.env.VITE_RPC_URL || PUBLIC_RPC;
+export const RPC_URL: string = OWN_RPC ?? BASE_RPC;
 
 type Host = { url: string; gap: number; next: number; rest: number; fails: number };
 const host = (url: string, gap: number): Host => ({ url, gap, next: 0, rest: 0, fails: 0 });
 const main = host(RPC_URL, 110);
-const spare = RPC_URL === PUBLIC_RPC ? host(SPARE_RPC, 230) : null;
+/** По порядку предпочтения. Транзакции уходят только на первый. */
+const hosts: Host[] = [main];
+if (OWN_RPC) hosts.push(host(BASE_RPC, 110));
+if (BASE_RPC === PUBLIC_RPC) hosts.push(host(SPARE_RPC, 230));
+
+/** Первый сервер, который сейчас не отдыхает, а если отдыхают все, то тот, что освободится раньше. */
+const pickHost = () => hosts.find((h) => h.rest <= Date.now()) ?? hosts.reduce((a, b) => (b.rest < a.rest ? b : a));
+
+export type ServerCheck = { name: string; ok: boolean; note: string };
+/** Прямой вопрос серверу мимо очереди: отвечает ли он этому браузеру и тестовая ли это сеть. */
+export async function checkServer(url: string): Promise<ServerCheck> {
+  const name = new URL(url).hostname; // без пути и ключа, чтобы ключ не попал на снимок экрана
+  const stop = new AbortController();
+  const t = setTimeout(() => stop.abort(), 8000);
+  const from = Date.now();
+  try {
+    const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: '{"jsonrpc":"2.0","id":"1","method":"getGenesisHash"}', signal: stop.signal });
+    if (r.status === 429) return { name, ok: false, note: "слишком много запросов (429)" };
+    if (r.status === 401 || r.status === 403) return { name, ok: false, note: `не пускает (${r.status})` };
+    if (!r.ok) return { name, ok: false, note: `ошибка ${r.status}` };
+    const j = await r.json();
+    if (j.error) return { name, ok: false, note: `ошибка ${j.error.code ?? ""}`.trim() };
+    if (j.result !== DEVNET_GENESIS) return { name, ok: false, note: "это не devnet" };
+    return { name, ok: true, note: `отвечает, ${Date.now() - from} мс` };
+  } catch {
+    return { name, ok: false, note: stop.signal.aborted ? "молчит 8 секунд" : "браузер не смог соединиться" };
+  } finally {
+    clearTimeout(t);
+  }
+}
+export const checkServers = () => Promise.all(hosts.map((h) => checkServer(h.url)));
 
 const TRIES = 6;
 const TIMEOUT = 12_000;
+/** Если есть кому ответить вместо него, молчащий сервер долго не ждём. */
+const IMPATIENT = 4_000;
 const MAX_ACTIVE = 4;
 let active = 0;
 const line: (() => void)[] = [];
@@ -48,7 +111,8 @@ function tired(h: Host, after: string | null) {
 async function once(h: Host, body: string, read: boolean, init?: RequestInit): Promise<Response> {
   await turn(h);
   const stop = new AbortController();
-  const t = read ? setTimeout(() => stop.abort(), TIMEOUT) : undefined;
+  const other = hosts.some((x) => x !== h && x.rest <= Date.now());
+  const t = read ? setTimeout(() => stop.abort(), other ? IMPATIENT : TIMEOUT) : undefined;
   try {
     const r = await fetch(h.url, { ...init, body, signal: read ? stop.signal : undefined });
     const text = await r.text(); // внутри ожидания, чтобы предел времени действовал и на тело ответа
@@ -58,29 +122,33 @@ async function once(h: Host, body: string, read: boolean, init?: RequestInit): P
   }
 }
 
+/** Отказ внутри успешного ответа: некоторые серверы так сообщают о лимите или о закрытом методе. */
+const refused = (text: string) => /"error"\s*:\s*\{/.test(text.slice(0, 400)) && /"code"\s*:\s*(429|403|-32005|-32429|-32601|-32603|-32052|-32053)\b/.test(text.slice(0, 600));
+
 async function ask(body: string, read: boolean, init?: RequestInit): Promise<Response> {
   let last: Response | null = null;
   let err: unknown;
+  let cuts = 0;
   for (let i = 0; i < TRIES; i++) {
-    const h = read && spare && main.rest > Date.now() && spare.rest <= Date.now() ? spare : main;
+    const h = read ? pickHost() : main;
     try {
       const r = await once(h, body, read, init);
-      if (r.ok) {
+      if (r.ok && !(read && refused(await r.clone().text()))) {
         h.fails = 0;
         return r;
       }
-      last = r;
-      // 429 — слишком часто, 403 — сервер нас не пускает, 5xx — ему самому плохо
-      if (r.status !== 429 && r.status !== 403 && r.status < 500) return r;
       if (!read && r.status !== 429) return r;
+      // 429 — слишком часто, 403 — сервер нас не пускает, 5xx — ему самому плохо.
+      // Остальное у главного сервера — ошибка самого запроса, а у запасного он мог просто не уметь ответить
+      if (h === main && !OWN_RPC && !r.ok && r.status !== 429 && r.status !== 403 && r.status < 500) return r;
+      if (h === main || !last) last = r;
       tired(h, r.headers.get("retry-after"));
     } catch (e) {
       // отказ по лимиту иногда приходит без разрешения для браузера и выглядит как обрыв связи
       err = e;
-      last = null;
       if (!read) throw e;
       tired(h, null);
-      if (i >= 3) break;
+      if (++cuts >= 4) break;
     }
   }
   if (last) return last;
