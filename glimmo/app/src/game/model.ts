@@ -46,6 +46,8 @@ export type Pet = {
   careMistakes: number;
   form: number;
   owner?: string; // для рейтинга
+  /** devnet: до какого времени яйцо ещё может вылупиться сияющим */
+  luckyUntil?: number;
 };
 
 export type GameState = {
@@ -100,6 +102,20 @@ export const FORM_NAMES = ["", "Сияющий облик", "Обычный об
 let clockOffset = 0;
 export const setClockOffset = (s: number) => (clockOffset = s);
 export const now = () => Math.floor(Date.now() / 1000) + clockOffset;
+
+/** Сеть помнит хеши последних 512 слотов. Из хеша слота, записанного при покупке, выпадает ДНК. */
+const SLOT_HASHES = 512;
+/** Запас на подпись в кошельке. */
+const SIGN_SECONDS = 10;
+/**
+ * До какого времени яйцо может стать сияющим. Скорость сети меняется, поэтому секунды
+ * на слот считаем по самому яйцу: сколько времени и слотов прошло с покупки.
+ */
+export function luckyUntil(seedSlot: number, bornAt: number, slot: number, t: number): number {
+  const passed = slot - seedSlot;
+  const rate = passed >= 40 ? Math.min(0.6, Math.max(0.15, (t - bornAt) / passed)) : 0.24;
+  return Math.floor(t + (SLOT_HASHES - passed) * rate) - SIGN_SECONDS;
+}
 
 export function stageOf(p: Pet, params: Params): Stage {
   if (!p.hatched) return 0;

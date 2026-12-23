@@ -85,6 +85,8 @@ export default function TeamBattle({ pets, allies, params, outfits, rating, head
   const [hud, setHud] = useState<{ hp: number[]; energy: number[] } | null>(null);
   const [round, setRound] = useState(0);
   const [busy, setBusy] = useState(false);
+  /** Номер текущего боя: если игрок вышел, ответы старого боя не трогают экран. */
+  const live = useRef(0);
   const [line, setLine] = useState("");
   const [floats, setFloats] = useState<Float[]>([]);
   const [end, setEnd] = useState<{ w: 0 | 1 | 2; delta: number; reward: number } | null>(null);
@@ -125,6 +127,8 @@ export default function TeamBattle({ pets, allies, params, outfits, rating, head
     setEnd(null);
     setPhase("fight");
     setBattle((n) => n + 1);
+    live.current++;
+    setBusy(false);
     onBusy(true);
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
@@ -140,6 +144,7 @@ export default function TeamBattle({ pets, allies, params, outfits, rating, head
       float,
     );
     arena.current = a;
+    a.onImpact = () => sfx.hit();
     a.setTarget(2 + aim);
     return () => {
       a.dispose();
@@ -170,6 +175,7 @@ export default function TeamBattle({ pets, allies, params, outfits, rating, head
       return;
     }
     setBusy(true);
+    const id = live.current;
     const ai = TEAMS[team].ai;
     const plan: [[Order, Order], [Order, Order]] = [
       [0, 1].map((k) => (members[0][k].mine && next[k] ? next[k]! : teamBot(t, 0, k as Slot, 1))) as [Order, Order],
@@ -179,13 +185,14 @@ export default function TeamBattle({ pets, allies, params, outfits, rating, head
     const r: TeamRound = resolveTeamRound(t, plan, [0, 1, 2, 3].map(() => Math.floor(Math.random() * 256)), round + 1);
     setLine(r.text);
     r.moves.flat().forEach((x, i) => !r.out[i >> 1][i & 1] && setTimeout(() => (x === 0 ? sfx.whoosh() : x === 1 ? sfx.shield() : sfx.magic()), i * 60));
-    if (r.hits.length) setTimeout(() => sfx.hit(), 420);
+    if (!arena.current && (r.hits.length)) setTimeout(() => sfx.hit(), 420);
     if (arena.current) await arena.current.playTeam(r, energyBefore);
     else {
       const w = host.current?.clientWidth ?? 300;
       r.hits.forEach((h) => float(`−${h.dmg}`, "fx-dmg", w * (h.to.side ? 0.72 : 0.28), 70 + h.to.slot * 60));
       await new Promise((ok) => setTimeout(ok, 800));
     }
+    if (live.current !== id) return;
     setHud({ hp: r.hp.flat(), energy: r.energy.flat() });
     setRound(r.round);
     setOrders([null, null]);
@@ -198,10 +205,14 @@ export default function TeamBattle({ pets, allies, params, outfits, rating, head
       arena.current?.finish(w, r.hp.flat());
       setTimeout(() => (w === 0 ? sfx.win() : sfx.lose()), 300);
       setTimeout(() => {
-        setEnd({ w, delta: nr - rating, reward });
-        setPhase("done");
+        if (live.current === id) {
+          setEnd({ w, delta: nr - rating, reward });
+          setPhase("done");
+          setBusy(false);
+        }
         onFinish({ result: w, bot: team, rating: nr, reward, foe: `команды «${TEAMS[team].name}»` });
       }, 1300);
+      return; // до итога кнопки закрыты, иначе можно сделать лишний ход и получить награду дважды
     }
     setBusy(false);
   };
@@ -216,6 +227,7 @@ export default function TeamBattle({ pets, allies, params, outfits, rating, head
   }, [auto, round]);
 
   const leave = () => {
+    live.current++;
     setPhase("pick");
     setEnd(null);
     setSalt((s) => s + 1);

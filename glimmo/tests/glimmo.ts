@@ -19,6 +19,8 @@ import {
 import { expect } from "chai";
 import { createHash } from "crypto";
 import { Fighter, simulatePvp, winner as battleWinner } from "../app/src/game/battle";
+import { artUri } from "../app/src/game/nftart";
+import { commitOf, planSalt, recoverPlan } from "../app/src/game/pvp";
 import { Glimmo } from "../target/types/glimmo";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -211,7 +213,7 @@ describe("glimmo", () => {
     expect(Buffer.from(pet.dna).equals(Buffer.alloc(32))).to.eq(true);
     expect(pet.seedSlot.toNumber()).to.be.gt(0);
 
-    const mint = await getMint(conn, petA.mint, "confirmed", TOKEN_2022_PROGRAM_ID);
+    const mint = await getMint(conn, petA.mint, "processed", TOKEN_2022_PROGRAM_ID);
     expect(Number(mint.supply)).to.eq(1);
     expect(mint.mintAuthority).to.eq(null);
 
@@ -244,8 +246,11 @@ describe("glimmo", () => {
     expect(pet.level).to.eq(1);
     expect(pet.satiety).to.eq(80);
     expect(Buffer.from(pet.dna).equals(Buffer.alloc(32))).to.eq(false);
-    const extra = Object.fromEntries((await getTokenMetadata(conn, petA.mint))!.additionalMetadata);
+    const meta = (await getTokenMetadata(conn, petA.mint))!;
+    const extra = Object.fromEntries(meta.additionalMetadata);
     expect(extra.dna).to.eq(Buffer.from(pet.dna.slice(0, 8)).toString("hex"));
+    // картинка в кошельке теперь своя, и сайт считает её адрес так же
+    expect(meta.uri).to.eq(artUri(pet.dna));
     await expectError(hatch(petA.mint), "AlreadyHatched");
   });
 
@@ -294,6 +299,8 @@ describe("glimmo", () => {
     await r("Искорка-Звёздочка-ок"); // 20 символов, 37 байт
     expect((await getTokenMetadata(conn, petA.mint))!.name).to.eq("Искорка-Звёздочка-ок");
     await r("Искорка");
+    const renamed = await program.account.pet.fetch(petA.pet);
+    expect((await getTokenMetadata(conn, petA.mint))!.uri).to.eq(artUri(renamed.dna));
     expect((await program.account.pet.fetch(petA.pet)).name).to.eq("Искорка");
     await expectError(r("я".repeat(21)), "BadName");
     await expectError(r(" Искорка"), "BadName");
@@ -516,6 +523,17 @@ describe("glimmo", () => {
     expect(d.ratingDelta[0]).to.eq(fa.rating - 1000);
     // после боя escrow закрыт, повторно раскрыть или забрать банк нельзя
     await expectError(reveal(friend, duel, pb), "AccountNotInitialized");
+  });
+
+  it("дуэль: потерянный план восстанавливается по подписи кошелька", async () => {
+    const key = [...sha(Buffer.from("подпись кошелька"))];
+    const owner = admin.publicKey.toBytes();
+    const duel = duelPda(admin.publicKey, 77);
+    const moves = [2, 0, 1, 2, 2, 1, 0, 1];
+    const salt = await planSalt(key, duel.toBytes());
+    const commit = await commitOf(moves, salt, owner);
+    expect(await recoverPlan(commit, salt, owner)).to.deep.eq({ moves, salt });
+    expect(await recoverPlan(commit, await planSalt(key, admin.publicKey.toBytes()), owner)).to.eq(null);
   });
 
   it("дуэль: отмену принимает только открытый вызов, а молчун проигрывает по таймауту", async () => {

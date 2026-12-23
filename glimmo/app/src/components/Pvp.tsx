@@ -5,7 +5,7 @@ import { Params, Pet, TxResult, now, stageOf } from "../game/model";
 import { Outfit } from "../game/extras";
 import { sfx } from "../game/sound";
 import { ELEMENTS, MOVE_ICONS, MOVE_NAMES, PVP_ROUNDS, elementOf, makeFighter } from "../game/battle";
-import { DuelInfo, FighterRecord, PvpApi, planEnergy, randomPlan } from "../game/pvp";
+import { DuelInfo, FighterRecord, OPEN_DUEL_SECONDS, PvpApi, duelExpired, planEnergy, randomPlan } from "../game/pvp";
 
 type Props = {
   api: PvpApi;
@@ -66,7 +66,7 @@ export default function Pvp({ api, me, pets, params, outfits, food, act, onWatch
     setPlan((p) => [...p, m]);
   };
   const mine = (duels ?? []).filter((d) => d.mySide !== null);
-  const open = (duels ?? []).filter((d) => d.state === 0 && d.mySide === null);
+  const open = (duels ?? []).filter((d) => d.state === 0 && d.mySide === null && !duelExpired(d, now()));
   const myF = makeFighter(me);
   const myKeys = new Set(pets.map((p) => p.key));
 
@@ -81,7 +81,7 @@ export default function Pvp({ api, me, pets, params, outfits, food, act, onWatch
         </div>
         <p className="muted small">
           Ходы загадываются заранее и уходят в сеть только хешем, поэтому соперник их не видит. Когда оба раскроют планы, программа сама проведёт бой, отдаст банк
-          победителю и пересчитает рейтинг.
+          победителю и пересчитает рейтинг. Вызов ждёт соперника сутки, потом его можно только отменить. Кто не раскрыл ходы вовремя, проигрывает ставку.
         </p>
         <div className="plan-slots">
           {Array.from({ length: PVP_ROUNDS }, (_, i) => (
@@ -184,10 +184,11 @@ export default function Pvp({ api, me, pets, params, outfits, food, act, onWatch
               let status: string;
               let action: JSX.Element | null = null;
               if (d.state === 0) {
-                status = "Ждём соперника…";
+                const dead = duelExpired(d, now());
+                status = dead ? "Вызов истёк, заберите ставку" : `Ждём соперника · ещё ${left(d.createdAt + OPEN_DUEL_SECONDS)}`;
                 action = (
                   <button className="btn btn-ghost small" onClick={() => run("Отмена вызова", () => api.cancelDuel(d))}>
-                    Отменить
+                    {dead ? "Вернуть ставку" : "Отменить"}
                   </button>
                 );
               } else if (d.state === 1) {
@@ -195,11 +196,11 @@ export default function Pvp({ api, me, pets, params, outfits, food, act, onWatch
                 if (!d.revealed[my]) {
                   status = late ? "Вы не успели раскрыть ходы" : `Соперник принял вызов! Осталось ${left(d.deadline)}`;
                   action = late ? null : (
-                    <button className="btn btn-play small" disabled={!d.hasPlan} onClick={() => run("Раскрыть ходы", () => api.revealDuel(d))}>
-                      Раскрыть ходы
+                    <button className="btn btn-play small" disabled={!d.hasPlan && !api.canRecover} onClick={() => run("Раскрыть ходы", () => api.revealDuel(d))}>
+                      {d.hasPlan ? "Раскрыть ходы" : "Восстановить и раскрыть"}
                     </button>
                   );
-                  if (!d.hasPlan) status += " · план сохранён в другом браузере";
+                  if (!d.hasPlan) status += api.canRecover ? " · план не в этом браузере, поможет подпись кошелька" : " · план сохранён в другом браузере";
                 } else {
                   status = late ? "Соперник не раскрыл ходы вовремя" : `Ждём, пока соперник раскроет ходы · ${left(d.deadline)}`;
                 }

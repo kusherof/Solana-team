@@ -17,6 +17,7 @@ use anchor_spl::token_interface::{
 };
 
 use crate::constants::*;
+use crate::genes::is_shiny;
 pub use anchor_spl::token_interface::spl_token_metadata_interface::state::Field as MetaField;
 
 pub struct NftAccounts<'a, 'info> {
@@ -31,6 +32,18 @@ pub struct NftAccounts<'a, 'info> {
 /// Видимые гены (первые 8 байт) в hex — 16 символов.
 pub fn dna_hex(dna: &[u8; 32]) -> String {
     dna[..8].iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+/// Ссылка на описание с картинкой, похожей на самого питомца: вид, цвет и сияние
+/// берутся из ДНК. Длина всегда одинаковая и не больше, чем у ссылки яйца `NFT_URI`.
+pub fn art_uri(dna: &[u8; 32]) -> String {
+    format!(
+        "{}{}-{:02}-{}.json",
+        NFT_ART_BASE,
+        dna[0] % 8,
+        dna[1] as u16 * NFT_ART_HUES / 256,
+        is_shiny(dna) as u8
+    )
 }
 
 /// Пока яйцо не вылупилось, ДНК ещё не известна.
@@ -175,4 +188,23 @@ pub fn update_nft_field<'info>(
         field,
         value,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn art_uri_follows_dna() {
+        let mut dna = [0u8; 32];
+        dna[0] = 11; // вид 3
+        dna[1] = 255; // последний цвет
+        dna[6] = 200; // не сияет
+        assert_eq!(art_uri(&dna), format!("{NFT_ART_BASE}3-11-0.json"));
+        dna[1] = 21; // граница первого цвета: 256 / 12 = 21,3
+        dna[6] = 12; // сияет
+        assert_eq!(art_uri(&dna), format!("{NFT_ART_BASE}3-00-1.json"));
+        // ренту за ссылку не доплачиваем, значит она не должна быть длиннее прежней
+        assert!(art_uri(&dna).len() <= NFT_URI.len());
+    }
 }
