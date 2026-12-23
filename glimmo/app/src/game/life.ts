@@ -123,6 +123,8 @@ export class IslandLife {
       { kind: "race" as const, id: "race", label: "Забег по огонькам", x: START.x, z: START.z, r: 2.6 },
     ];
   }
+  /** лужайка с мячом */
+  readonly pitch = { label: "Мяч и ворота", ...BALL };
   get night() {
     return this.h.sh.uNight.value > 0.6;
   }

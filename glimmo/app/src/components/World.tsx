@@ -9,7 +9,8 @@ import { basePet } from "../game/demo";
 import { BOTS, Friend, Msg, SocialApi, botPets, botReply, shortAddr, textOk } from "../game/social";
 import { Extras, Outfit, SHARD_CAP, WorldAct, skyChestReady } from "../game/extras";
 import { Avatar, Near, RELICS, World3D } from "../game/world3d";
-import { ZONES, ZoneId, terrainPicture } from "../game/nature";
+import { BigMap, MiniMap } from "./WorldMap";
+import { ZONES, ZoneId } from "../game/nature";
 import { Channel, MAX_CHAT, NetState, Profile, WorldNet, cleanText, tidy } from "../game/net";
 import type { Emote } from "../game/pet3d";
 import { SPECIES, lookOf } from "../game/species";
@@ -341,6 +342,10 @@ function Island({ me, who, online: wish, ex, mode, api, busy, act, onEvent, onTa
             flash(`Золотой Глимм найден! +${g} 💎`);
           },
           onNear: setNear,
+          onArrive: (t, up) => {
+            sfx.coin();
+            flash(up ? `${t.icon} Дальше прыжками по островам` : `${t.icon} Вы на месте: ${t.label}`);
+          },
           onFishing: setRod,
           onCatch: (f) => {
             if (!f) return flash("Сорвалась! Тяните, как только клюнет");
@@ -632,7 +637,7 @@ function Island({ me, who, online: wish, ex, mode, api, busy, act, onEvent, onTa
         </div>
       </div>
       <div className="w-right">
-        <MiniMap world={world} open={mapOpen} onToggle={() => (sfx.click(), setMapOpen((v) => !v))} onGo={(id) => (sfx.level(), world.current?.teleport(id), setMapOpen(false))} />
+        <MiniMap world={world} ready={ready} open={mapOpen} onOpen={() => (sfx.click(), setMapOpen(true))} />
         <div className="w-goals">
           <span title="Кристаллы">💎 {ex.crystals}</span>
           <span title="Золотые Глиммы найдены">
@@ -647,6 +652,18 @@ function Island({ me, who, online: wish, ex, mode, api, busy, act, onEvent, onTa
           <span title="Небесный сундук">{skyChestReady(ex) ? "🎁 на небе" : "🎁 ✓"}</span>
         </div>
       </div>
+
+      {mapOpen && ready && (
+        <BigMap
+          world={world}
+          seen={ex.world.zones}
+          relics={ex.world.relics.length}
+          chest={skyChestReady(ex)}
+          people={[...Object.entries(people).map(([id, p]) => ({ id, name: p.player })), ...residents.map((x) => ({ id: x.id, name: x.bot.name, bot: true }))]}
+          onClose={() => setMapOpen(false)}
+          onNote={flash}
+        />
+      )}
 
       {zoneNote && (
         <div className="w-zone" key={zoneNote.key}>
@@ -865,7 +882,7 @@ function Island({ me, who, online: wish, ex, mode, api, busy, act, onEvent, onTa
             {touch ? (
               <ul>
                 <li>🕹️ Ведите пальцем в левой части экрана — идти. До края круга — бежать</li>
-                <li>📍 Нажмите на землю — питомец дойдёт сам</li>
+                <li>📍 Нажмите на землю или на место на карте — питомец дойдёт сам</li>
                 <li>👆 Ведите справа — оглядеться, щипок — приблизить</li>
                 <li>⤒ Держите дольше — прыжок выше, ещё раз в воздухе — двойной</li>
                 <li>🐾 Нажмите на питомца — откроется карточка игрока</li>
@@ -884,6 +901,7 @@ function Island({ me, who, online: wish, ex, mode, api, busy, act, onEvent, onTa
                 <li>
                   <kbd>E</kbd> — действие, <kbd>Enter</kbd> — чат, <kbd>M</kbd> — карта, <kbd>1</kbd>–<kbd>6</kbd> — эмоции
                 </li>
+                <li>🗺️ Нажмите на место на карте — питомец добежит туда сам</li>
                 <li>🎮 Геймпад тоже работает</li>
               </ul>
             )}
@@ -976,82 +994,6 @@ function Joystick({ onMove, onTap }: { onMove: (x: number, y: number) => void; o
       <div className={`w-joy ${at ? "on" : ""} ${Math.hypot(k.x, k.y) > 0.92 ? "run" : ""}`} style={at ? { left: at.x - 63, top: at.y - 63, bottom: "auto" } : undefined}>
         <i style={{ transform: `translate(${k.x * 38}px, ${k.y * 38}px)` }} />
       </div>
-    </div>
-  );
-}
-
-const MAP = 200; // половина стороны карты в метрах × 2
-function MiniMap({ world, open, onToggle, onGo }: { world: React.MutableRefObject<World3D | null>; open: boolean; onToggle: () => void; onGo: (z: ZoneId) => void }) {
-  const cv = useRef<HTMLCanvasElement>(null);
-  const base = useMemo(() => terrainPicture(256, MAP), []);
-  useEffect(() => {
-    const draw = () => {
-      const c = cv.current;
-      const g = c?.getContext("2d");
-      if (!c || !g) return;
-      const S = c.width;
-      g.clearRect(0, 0, S, S);
-      g.drawImage(base, 0, 0, S, S);
-      const w = world.current;
-      if (!w) return;
-      const to = (v: number) => ((v + MAP / 2) / MAP) * S;
-      const go = w.raceSpot();
-      if (go) {
-        g.strokeStyle = "#ffc24a";
-        g.lineWidth = 5;
-        g.beginPath();
-        g.arc(to(go.x), to(go.z), 11, 0, 7);
-        g.stroke();
-      }
-      for (const u of w.map()) {
-        if (u.kind === "mate") continue;
-        g.save();
-        g.translate(to(u.x), to(u.z));
-        if (u.kind === "me") {
-          g.rotate(-u.yaw + Math.PI);
-          g.fillStyle = "#fff";
-          g.strokeStyle = "#2a1658";
-          g.lineWidth = 3;
-          g.beginPath();
-          g.moveTo(0, -13);
-          g.lineTo(9, 10);
-          g.lineTo(0, 5);
-          g.lineTo(-9, 10);
-          g.closePath();
-          g.stroke();
-          g.fill();
-        } else {
-          g.fillStyle = u.kind === "player" ? "#5ef2ff" : "#ffcf5a";
-          g.strokeStyle = "rgba(20,10,50,.7)";
-          g.lineWidth = 2;
-          g.beginPath();
-          g.arc(0, 0, u.kind === "player" ? 7 : 5, 0, 7);
-          g.fill();
-          g.stroke();
-        }
-        g.restore();
-      }
-    };
-    draw();
-    const i = setInterval(draw, 160);
-    return () => clearInterval(i);
-  }, [base, world, open]);
-  return (
-    <div className={`w-map ${open ? "open" : ""}`}>
-      <button className="w-map-face" onClick={onToggle} aria-label={open ? "Закрыть карту" : "Открыть карту"} aria-expanded={open}>
-        <canvas ref={cv} width={360} height={360} />
-      </button>
-      {open && (
-        <>
-          {ZONES.map((z) => (
-            <button key={z.id} className="w-map-pin" style={{ left: `${((z.x + MAP / 2) / MAP) * 100}%`, top: `${((z.z + MAP / 2) / MAP) * 100}%` }} onClick={() => onGo(z.id)} title={`Перенестись: ${z.name}`}>
-              <span>{z.icon}</span>
-              <small>{z.name}</small>
-            </button>
-          ))}
-          <p className="w-map-note">Нажмите на место, чтобы перенестись. 🔵 игроки · 🟡 жители</p>
-        </>
-      )}
     </div>
   );
 }
