@@ -5,20 +5,20 @@ import {
   LAMPORTS_PER_SOL,
   PublicKey,
   SYSVAR_SLOT_HASHES_PUBKEY,
+  Transaction,
 } from "@solana/web3.js";
 import {
   TOKEN_2022_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
-  createAssociatedTokenAccountIdempotent,
   getAccount,
   getAssociatedTokenAddressSync,
   getMint,
   getTokenMetadata,
-  transferChecked,
 } from "@solana/spl-token";
 import { expect } from "chai";
 import { createHash } from "crypto";
 import { Fighter, simulatePvp, winner as battleWinner } from "../app/src/game/battle";
+import { giftAddress, giftIxs } from "../app/src/game/gift";
 import { artUri } from "../app/src/game/nftart";
 import { commitOf, planSalt, recoverPlan } from "../app/src/game/pvp";
 import { Glimmo } from "../target/types/glimmo";
@@ -381,12 +381,22 @@ describe("glimmo", () => {
     await expectError(breedIx(admin.publicKey, admin.publicKey, child, petA, await nextId()).rpc(), "Related");
   });
 
-  it("NFT можно передать: новый владелец ухаживает, старый — нет", async () => {
-    const payer = (admin as any).payer as Keypair;
-    const dest = await createAssociatedTokenAccountIdempotent(conn, payer, petA.mint, stranger.publicKey, {}, TOKEN_2022_PROGRAM_ID);
-    await transferChecked(conn, payer, petAta(petA.mint, admin.publicKey), petA.mint, dest, payer, 1, 0, [], {}, TOKEN_2022_PROGRAM_ID);
+  it("подарок: питомец с уровнем и опытом переходит другу, старый хозяин больше не управляет", async () => {
+    const before = await program.account.pet.fetch(petA.pet);
+    const source = petAta(petA.mint, admin.publicKey);
+    expect(() => giftAddress(admin.publicKey.toBase58(), admin.publicKey)).to.throw("собственный");
+    expect(() => giftAddress(petA.mint.toBase58(), admin.publicKey)).to.throw("токена");
+    expect(() => giftAddress("не адрес", admin.publicKey)).to.throw("не адрес");
+    const to = giftAddress(` ${stranger.publicKey.toBase58()} `, admin.publicKey);
+
+    await provider.sendAndConfirm(new Transaction().add(...giftIxs(petA.mint, admin.publicKey, to, source)));
+    expect(await conn.getAccountInfo(source)).to.eq(null); // пустой счёт закрыт, аренда вернулась
+    expect((await getAccount(conn, petAta(petA.mint, to), "confirmed", TOKEN_2022_PROGRAM_ID)).amount).to.eq(1n);
+    const after = await program.account.pet.fetch(petA.pet);
+    expect([after.level, after.xp, after.bond]).to.deep.eq([before.level, before.xp, before.bond]);
+
     await play(petA.mint, stranger);
-    await expectError(play(petA.mint), "NotOwner");
+    await expectError(play(petA.mint, null, stranger.publicKey), "NotOwner");
   });
 
   it("withdraw_treasury: только админ и не ниже ренты", async () => {

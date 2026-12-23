@@ -47,7 +47,8 @@ import { Cups, Starfall } from "./components/MiniGames";
 import Arena, { DuelOutcome } from "./components/Arena";
 import type { Ally, TeamOutcome } from "./components/TeamBattle";
 import Friends from "./components/Friends";
-import { ChainSocial, DemoSocial, Friend, SocialApi } from "./game/social";
+import Gift from "./components/Gift";
+import { ChainSocial, DemoSocial, Friend, SocialApi, giftNote } from "./game/social";
 import { CopyButton, DevnetGuide, FaucetButton, IS_MOBILE, Journey, TokensCard, solNeed } from "./components/DevnetGuide";
 import { Pet3DView, has3D, use3D } from "./components/Pet3D";
 import type { PetStage3D, Reaction } from "./game/stage3d";
@@ -171,6 +172,9 @@ export default function App() {
   const [floats, setFloats] = useState<Float[]>([]);
   const [board, setBoard] = useState<Pet[]>([]);
   const [modal, setModal] = useState<null | "adopt" | "breed" | "rename" | "help" | "games" | "starfall" | "cups" | "wardrobe">(null);
+  /** окно подарка: кого и кому дарим */
+  const [gifting, setGifting] = useState<{ pet: string | null; to?: string } | null>(null);
+  const [gifts, setGifts] = useState(0);
   const [viewing, setViewing] = useState<Pet | null>(null);
   const [is3D, set3D] = use3D();
   const [r3d, setR3d] = useState<{ kind: Reaction; key: number } | null>(null);
@@ -545,6 +549,24 @@ export default function App() {
     toast("💝", "Желание исполнено!", "+8 💎");
     particles.current?.burst("hearts");
   }
+  const gift = (p: Pet, to: string, name: string, friend: boolean) => {
+    setGifting(null);
+    act(
+      "Подарок",
+      async () => {
+        const note = friend && social?.noteIx ? await social.noteIx(to, giftNote(p.name)).catch(() => undefined) : undefined;
+        const r = await backend!.gift(p, to, note);
+        return { ...r, message: `${p.name} → ${name}` };
+      },
+      () => {
+        social?.receive?.(to, p);
+        sfx.chest();
+        particles.current?.burst("hearts");
+        toast("🎁", "Подарок отправлен", `${p.name} теперь живёт у игрока ${name}`);
+        setGifts((n) => n + 1);
+      }
+    );
+  };
   const buyAcc = (id: string, p: Pet) => {
     const a = ACCESSORIES.find((x) => x.id === id)!;
     if (ex.crystals < a.price || ex.owned.includes(id)) return;
@@ -888,6 +910,8 @@ export default function App() {
           onView={setViewing}
           onDemo={() => setMode("demo")}
           onTeam={takeToTeam}
+          onGift={(to) => setGifting({ pet: selected, to })}
+          gifts={gifts}
         />
       )}
       {view !== "title" && state && params && view === "shop" && (
@@ -991,6 +1015,11 @@ export default function App() {
                     {pet.hatched && (
                       <button className="badge badge-btn" onClick={() => setModal("wardrobe")}>
                         👗 Гардероб
+                      </button>
+                    )}
+                    {pet.hatched && (
+                      <button className="badge badge-btn" disabled={!!busy} onClick={() => setGifting({ pet: pet.key })}>
+                        🎁 Подарить
                       </button>
                     )}
                     <span className={`badge stage-${stage}`}>{STAGE_NAMES[stage]}</span>
@@ -1283,6 +1312,25 @@ export default function App() {
           onBuy={(id) => buyAcc(id, pet)}
           onWear={(id) => wearAcc(id, pet)}
         />
+      )}
+      {gifting && params && (
+        <Modal onClose={() => setGifting(null)} label="Подарить питомца">
+          <Gift
+            pets={pets.filter((p) => p.hatched)}
+            first={gifting.pet}
+            to={gifting.to}
+            friends={friendList}
+            chain={mode === "chain"}
+            params={params}
+            outfits={ex.outfits}
+            onClose={() => setGifting(null)}
+            onFriends={() => {
+              setGifting(null);
+              go("friends");
+            }}
+            onGift={gift}
+          />
+        </Modal>
       )}
       {viewing && params && (
         <PetViewer
@@ -1787,6 +1835,9 @@ function HelpModal({ onClose }: { onClose: () => void }) {
         </li>
         <li>
           <b>Друзья и чат.</b> Отправьте заявку по адресу кошелька, общайтесь в чате и зовите питомца друга напарником. В devnet заявки и сообщения хранит программа glimmo_social.
+        </li>
+        <li>
+          <b>Подарки.</b> Питомца можно подарить другу кнопкой 🎁 дома или в чате. NFT переходит к новому хозяину навсегда, уровень и опыт сохраняются.
         </li>
         <li>
           <b>3D.</b> Питомца можно рассмотреть: кнопка 🔍, вращение пальцем, приближение щипком или колесом.

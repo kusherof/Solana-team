@@ -1263,3 +1263,13 @@ img.pet-photo { animation: photoIn 0.35s ease both; }
 .hero .srv, .hero .srv-own { width: min(440px, 100%); margin: 12px auto 0; padding: 12px 14px; border-radius: 14px; background: rgba(28, 16, 74, 0.82); }
 .hero .srv-own { margin-bottom: 16px; }
 .set-row:has(.srv-box) { flex-wrap: wrap; }
+
+/* ---------- подарок питомца ---------- */
+.gift-pets { display: flex; gap: 8px; overflow-x: auto; padding: 2px 2px 8px; margin-bottom: 6px; }
+.gift-pets button { flex: none; width: 84px; display: grid; justify-items: center; gap: 2px; padding: 8px 4px; border-radius: 16px; border: 2px solid transparent; background: rgba(255, 255, 255, 0.05); color: inherit; font: inherit; cursor: pointer; }
+.gift-pets button.on, .gift-mates .fr-btn.on { border-color: var(--violet); background: rgba(255, 255, 255, 0.12); }
+.gift-pets small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.gift-mates { max-height: 240px; overflow-y: auto; margin-bottom: 10px; }
+.gift-hero { display: grid; justify-items: center; gap: 4px; text-align: center; }
+.gift-hero p { margin: 0; }
+.gift-hero code { font-size: 12px; word-break: break-all; background: rgba(0, 0, 0, 0.3); padding: 8px 10px; border-radius: 10px; }

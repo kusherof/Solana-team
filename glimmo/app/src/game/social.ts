@@ -1,7 +1,7 @@
 // Друзья, заявки и чат. В devnet — программа glimmo_social, в демо — браузер и игроки-боты, которые отвечают.
 import { AnchorProvider, Program } from "@coral-xyz/anchor";
 import type { AnchorWallet } from "@solana/wallet-adapter-react";
-import { Connection, PublicKey } from "@solana/web3.js";
+import { Connection, PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
 import idl from "../idl/glimmo_social.json";
 import type { GlimmoSocial } from "../idl/glimmo_social";
@@ -25,6 +25,7 @@ export const SOCIAL_ID = new PublicKey((idl as any).address);
 const utf8Len = (s: string) => new TextEncoder().encode(s).length;
 export const textOk = (s: string) => s.trim().length > 0 && utf8Len(s.trim()) <= MAX_TEXT;
 export const nameOk = (s: string) => s.trim().length > 0 && utf8Len(s.trim()) <= MAX_NAME;
+export const giftNote = (pet: string) => `🎁 Дарю тебе питомца: ${pet}. Он уже в твоём кошельке!`;
 export const shortAddr = (a: string) => `${a.slice(0, 4)}…${a.slice(-4)}`;
 
 /** Имя в блокчейне может быть любым, поэтому чистим его так же, как имена на острове. */
@@ -43,6 +44,10 @@ export interface SocialApi {
   messages(addr: string): Promise<Msg[]>;
   send(addr: string, text: string): Promise<TxResult>;
   petsOf(addr: string): Promise<Pet[]>;
+  /** devnet: инструкция с сообщением другу, чтобы отправить её одной подписью вместе с подарком. */
+  noteIx?(addr: string, text: string): Promise<TransactionInstruction>;
+  /** демо: питомец поселился у игрока-бота. */
+  receive?(addr: string, pet: Pet): void;
 }
 
 /* ---------------- devnet ---------------- */
@@ -182,6 +187,9 @@ export class ChainSocial implements SocialApi {
   send(addr: string, text: string) {
     return this.run(() => this.program.methods.sendMessage(text.trim()).accounts({ me: this.me, friendship: this.friendPda(new PublicKey(addr)) }).rpc());
   }
+  noteIx(addr: string, text: string) {
+    return this.program.methods.sendMessage(text).accounts({ me: this.me, friendship: this.friendPda(new PublicKey(addr)) }).instruction();
+  }
   /** Питомцы игрока: NFT Token-2022 у него в кошельке, у каждого есть аккаунт Pet. */
   async petsOf(addr: string): Promise<Pet[]> {
     const res = await this.conn.getParsedTokenAccountsByOwner(new PublicKey(addr), { programId: TOKEN_2022_PROGRAM_ID });
@@ -196,7 +204,7 @@ export class ChainSocial implements SocialApi {
 /* ---------------- демо ---------------- */
 
 type DemoFriend = { addr: string; status: FriendStatus; since: number; msgs: Msg[]; acceptAt?: number };
-type DemoState = { name: string | null; friends: DemoFriend[]; v: number };
+type DemoState = { name: string | null; friends: DemoFriend[]; v: number; gifts?: Record<string, Pet[]> };
 const KEY = "glimmo-social-demo";
 
 export const BOTS: (Player & { seed: number; vibe: string })[] = [
@@ -376,6 +384,18 @@ export class DemoSocial implements SocialApi {
   }
   async petsOf(addr: string) {
     const b = this.bot(addr);
-    return b ? botPets(b) : [];
+    return b ? [...(this.s.gifts?.[addr] ?? []), ...botPets(b)] : [];
+  }
+  receive(addr: string, pet: Pet) {
+    const f = this.s.friends.find((x) => x.addr === addr);
+    if (!f) return;
+    const had = this.s.gifts?.[addr] ?? [];
+    this.s.gifts = { ...this.s.gifts, [addr]: [{ ...pet, owner: addr }, ...had] };
+    f.msgs.push({ mine: true, text: giftNote(pet.name), ts: now() });
+    this.save();
+    this.later(1600, () => {
+      f.msgs.push({ mine: false, text: `Ого, ${pet.name} теперь у меня! Спасибо, буду заботиться 💜`, ts: now() });
+      this.save();
+    });
   }
 }

@@ -75,6 +75,8 @@ export interface Backend {
   play(pet: Pet): Promise<TxResult>;
   rename(pet: Pet, name: string): Promise<TxResult>;
   breed(a: Pet, b: Pet, name: string): Promise<TxResult>;
+  /** Подарить питомца другому игроку. note — инструкция с сообщением в чат друга (только devnet). */
+  gift(pet: Pet, to: string, note?: unknown): Promise<TxResult>;
 }
 
 export const SATIETY_PER_FOOD = 15;
