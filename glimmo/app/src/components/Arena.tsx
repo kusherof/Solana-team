@@ -92,6 +92,8 @@ export default function Arena({ pets, params, outfits, board, rating, wins, loss
   const [hud, setHud] = useState<{ hp: [number, number]; energy: [number, number] } | null>(null);
   const [round, setRound] = useState(0);
   const [busy, setBusy] = useState(false);
+  /** Номер текущего боя: если игрок вышел, ответы старого боя не трогают экран. */
+  const live = useRef(0);
   const [line, setLine] = useState("");
   const [shown, setShown] = useState<[Move, Move] | null>(null);
   const [floats, setFloats] = useState<Float[]>([]);
@@ -141,6 +143,8 @@ export default function Arena({ pets, params, outfits, board, rating, wins, loss
     setEnd(null);
     setPhase("fight");
     setBattle((n) => n + 1);
+    live.current++;
+    setBusy(false);
     onBusy(true);
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
@@ -150,6 +154,7 @@ export default function Arena({ pets, params, outfits, board, rating, wins, loss
     const f = fs.current!;
     const a = new Arena3D(host.current, { ...cast[0], element: f[0].element }, { ...cast[1], element: f[1].element }, float);
     arena.current = a;
+    a.onImpact = () => sfx.hit();
     return () => {
       a.dispose();
       arena.current = null;
@@ -172,7 +177,7 @@ export default function Arena({ pets, params, outfits, board, rating, wins, loss
         setShown([r.moves[0], r.moves[1]]);
         setLine(r.text);
         r.moves.forEach((x) => (x === 0 ? sfx.whoosh() : x === 1 ? sfx.shield() : sfx.magic()));
-        if (r.hits[0].length || r.hits[1].length) setTimeout(() => sfx.hit(), 420);
+        if (!arena.current && (r.hits[0].length || r.hits[1].length)) setTimeout(() => sfx.hit(), 420);
         if (arena.current) await arena.current.play(r, [f[0].element, f[1].element], energyBefore);
         else await new Promise((ok) => setTimeout(ok, 700));
         if (stop) return;
@@ -222,6 +227,8 @@ export default function Arena({ pets, params, outfits, board, rating, wins, loss
     setReplay({ rounds, winner: w, delta: d.ratingDelta[flip ? 1 : 0], stake: d.stake, duel: d });
     setPhase("fight");
     setBattle((n) => n + 1);
+    live.current++;
+    setBusy(false);
     onBusy(true);
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
@@ -230,6 +237,7 @@ export default function Arena({ pets, params, outfits, board, rating, wins, loss
     const f = fs.current;
     if (!f || busy || end) return;
     setBusy(true);
+    const id = live.current;
     const b = botMove(f[1], f[0], hist.current, bot);
     const energyBefore: [number, number] = [f[0].energy, f[1].energy];
     const r = resolveRound(f, [m, b], Math.floor(Math.random() * 256), round + 1);
@@ -237,7 +245,7 @@ export default function Arena({ pets, params, outfits, board, rating, wins, loss
     setShown([m, r.moves[1]]);
     setLine(r.text);
     r.moves.forEach((x) => (x === 0 ? sfx.whoosh() : x === 1 ? sfx.shield() : sfx.magic()));
-    if (r.hits[0].length || r.hits[1].length) setTimeout(() => sfx.hit(), 420);
+    if (!arena.current && (r.hits[0].length || r.hits[1].length)) setTimeout(() => sfx.hit(), 420);
     if (arena.current) await arena.current.play(r, [f[0].element, f[1].element], energyBefore);
     else {
       // без WebGL: только цифры урона над плоскими питомцами
@@ -245,6 +253,7 @@ export default function Arena({ pets, params, outfits, board, rating, wins, loss
       r.hits.forEach((hs, i) => hs.forEach((h) => float(`−${h.dmg}`, "fx-dmg", w * (i ? 0.72 : 0.28), 70)));
       await new Promise((ok) => setTimeout(ok, 700));
     }
+    if (live.current !== id) return;
     setHud({ hp: r.hp, energy: r.energy });
     setRound(r.round);
     if (isOver(f, r.round)) {
@@ -255,15 +264,20 @@ export default function Arena({ pets, params, outfits, board, rating, wins, loss
       arena.current?.finish(w, r.hp);
       setTimeout(() => (w === 0 ? sfx.win() : sfx.lose()), 300);
       setTimeout(() => {
-        setEnd({ w, delta: nr - rating, reward });
-        setPhase("done");
+        if (live.current === id) {
+          setEnd({ w, delta: nr - rating, reward });
+          setPhase("done");
+          setBusy(false);
+        }
         onFinish({ petKey: me!.key, result: w, bot, rating: nr, reward, foe: foe!.name });
       }, 1300);
+      return; // до итога кнопки закрыты, иначе можно сделать лишний ход и получить награду дважды
     }
     setBusy(false);
   };
 
   const leave = () => {
+    live.current++;
     setPhase("pick");
     setEnd(null);
     setReplay(null);

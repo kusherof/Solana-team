@@ -1,12 +1,17 @@
-// 3D-арена на Three.js: каменный круг на парящем острове, питомцы из генов
+// 3D-арена на Three.js: колизей (coliseum.ts), боевые эффекты (arenafx.ts), питомцы из генов
 // и анимации приёмов. Бой один на один или 2 на 2. Логика боя живёт в battle.ts и team.ts, здесь только картинка.
 import * as THREE from "three";
 import { autoQuality, buildPet3D, Pet3D } from "./pet3d";
-import { Islet, makeIslet } from "./diorama";
-import { daylight, makeShared, makeSky } from "./nature";
+import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
+import { GTAOPass } from "three/examples/jsm/postprocessing/GTAOPass.js";
+import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import { Coliseum, FLOOR, makeColiseum } from "./coliseum";
+import { Kind, Puffs, makeFlames, makeOrb, makeShield, makeShock, makeSigil } from "./arenafx";
 import { Governor, Pace, fitRatio, resting } from "./perf";
 import { onSettings, settings } from "./settings";
-import { envFor, resizeShadow, studioLights, warmUp } from "./studio";
+import { resizeShadow, warmUp } from "./studio";
 import { Outfit } from "./extras";
 import { ELEMENTS, Element, Hit, Move, RoundResult } from "./battle";
 import type { TeamRound } from "./team";
@@ -15,11 +20,23 @@ export type ArenaPet = { dna: number[]; stage: number; form: number; outfit?: Ou
 export type FloatFn = (text: string, cls: string, x: number, y: number) => void;
 
 type Tween = { t0: number; dur: number; fn: (k: number) => void; done?: () => void };
-type Unit = { pet: Pet3D; holder: THREE.Group; shield: THREE.Mesh; side: 0 | 1; element: Element; home: THREE.Vector3; ko: boolean; cheer: boolean };
+type Unit = { pet: Pet3D; holder: THREE.Group; shield: ReturnType<typeof makeShield>; side: 0 | 1; element: Element; home: THREE.Vector3; ko: boolean; cheer: boolean };
 type Act = { u: number; move: Move; target: number; fizzled: boolean; noEnergy: boolean };
+type Orb = ReturnType<typeof makeOrb> & { busy: boolean };
+type Shock = ReturnType<typeof makeShock> & { busy: boolean };
 type GHit = Hit & { to: number; from: number };
 const ease = (k: number) => 1 - (1 - k) ** 3;
-const SIDE_X = 1.9;
+const SIDE_X = 1.75;
+const TAU = Math.PI * 2;
+const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
+const rnd = (a: number, b: number) => a + Math.random() * (b - a);
+const DUST = new THREE.Color(0.56, 0.44, 0.32);
+/** Из чего сделана стихия: светящиеся искры и то, что разлетается вокруг. */
+const FX: { glow: THREE.Color; bit: THREE.Color; kind: Kind; size: number }[] = [
+  { glow: new THREE.Color(2.4, 0.75, 0.12), bit: new THREE.Color(0.12, 0.1, 0.1), kind: Kind.Smoke, size: 0.5 },
+  { glow: new THREE.Color(0.3, 1.1, 2), bit: new THREE.Color(0.35, 0.75, 1), kind: Kind.Drop, size: 0.09 },
+  { glow: new THREE.Color(0.6, 1.8, 0.3), bit: new THREE.Color(0.25, 0.52, 0.1), kind: Kind.Leaf, size: 0.2 },
+];
 
 export class Arena3D {
   private renderer: THREE.WebGLRenderer;
@@ -30,51 +47,72 @@ export class Arena3D {
   private raf = 0;
   private t0 = performance.now();
   private shake = 0;
-  private sparks: THREE.Points;
-  private marker: THREE.Mesh;
+  private marker: ReturnType<typeof makeSigil>;
   private markerAt = -1;
   private disposables: { dispose: () => void }[] = [];
   private ro: ResizeObserver;
   private team: boolean;
-  private islets: Islet[] = [];
-  private shared = makeShared();
+  private place: Coliseum;
+  /** всё прозрачное лежит отдельно: расчёт мягких теней его пропускает */
+  private fx = new THREE.Group();
+  private bright = new Puffs(900, true);
+  private soft = new Puffs(500, false);
+  private flames: ReturnType<typeof makeFlames>;
+  private fireLights: THREE.PointLight[] = [];
+  private sigils: ReturnType<typeof makeSigil>[] = [];
+  private orbs: Orb[] = [];
+  private shocks: Shock[] = [];
+  private composer: EffectComposer;
+  private ao: GTAOPass;
+  private bloom: UnrealBloomPass;
+  private plain = false;
+  private t = 0;
+  private born = 0;
+  private emitAt = 0;
+  private excite = 0;
+  private runeK = 0;
+  private runeC = new THREE.Color(1, 0.62, 0.25);
+  /** камера: наезд на удар и куда смотреть */
+  private push = 0;
+  private focus = V(0, 1, 0);
+  private look = V(0, 1, 0);
+  /** удар дошёл до цели: здесь включается звук */
+  onImpact?: () => void;
   private last = 0;
   private dead = false;
   private gov = new Governor((l) => this.ease(l));
   private pace = new Pace();
   private unset = onSettings(() => this.dead || this.ease(this.gov.look));
-  private key!: THREE.DirectionalLight;
+  private key: THREE.DirectionalLight;
   /** Один свет на все стихийные шары. Он есть в сцене всегда: новый источник заставил бы пересобрать все материалы прямо в бою. */
-  private spell = new THREE.PointLight(0xffffff, 0, 5);
-  private ballGeo = new THREE.IcosahedronGeometry(0.28, 1);
-  private trailGeo = new THREE.SphereGeometry(0.12, 8, 6);
-  private bitGeo = new THREE.OctahedronGeometry(0.07);
+  private spell = new THREE.PointLight(0xffffff, 0, 7);
 
   /** a и b — один питомец или команда из двух. Бойцы нумеруются: сначала сторона A, потом B. */
   constructor(private host: HTMLElement, a: ArenaPet | ArenaPet[], b: ArenaPet | ArenaPet[], private onFloat: FloatFn) {
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "high-performance" });
+    this.renderer = new THREE.WebGLRenderer({ antialias: false, alpha: false, powerPreference: "high-performance" });
     this.renderer.setPixelRatio(this.ratio());
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.toneMapping = THREE.NeutralToneMapping;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     host.appendChild(this.renderer.domElement);
 
     const s = this.scene;
-    this.buildWorld();
+    this.renderer.toneMappingExposure = 1;
+    const first = (x: ArenaPet | ArenaPet[]) => ELEMENTS[(Array.isArray(x) ? x[0] : x).element].color;
+    const small = autoQuality() !== "high";
+    this.place = makeColiseum(this.renderer, s, [first(a), first(b)].map((c) => new THREE.Color(c).getHex()) as [number, number], small);
+    this.key = this.place.sun;
+    s.add(this.place.root, this.fx);
 
     const sides = [Array.isArray(a) ? a : [a], Array.isArray(b) ? b : [b]];
     this.team = sides[0].length > 1 || sides[1].length > 1;
     sides.forEach((list, side) =>
       list.forEach((p, slot) => {
         const pet = buildPet3D(p.dna, p.stage, p.form, p.outfit ?? {}, autoQuality());
-        const shield = new THREE.Mesh(
-          new THREE.SphereGeometry(1.25, 32, 20),
-          new THREE.MeshStandardMaterial({ color: ELEMENTS[p.element].color, emissive: ELEMENTS[p.element].color, emissiveIntensity: 0.8, transparent: true, opacity: 0, depthWrite: false }),
-        );
-        shield.position.y = 0.8;
-        shield.visible = false;
-        this.track(shield);
+        const shield = makeShield(new THREE.Color(ELEMENTS[p.element].color).getHex());
+        shield.mesh.position.y = 0.85;
+        this.track(shield.mesh);
         const dir = side === 0 ? -1 : 1;
         // в команде первый боец впереди, второй сзади и чуть дальше от центра
         const home = list.length > 1 ? new THREE.Vector3(dir * (slot === 0 ? 1.45 : 2.45), 0, slot === 0 ? 1.05 : -1.05) : new THREE.Vector3(dir * SIDE_X, 0, 0);
@@ -82,64 +120,88 @@ export class Arena3D {
         holder.position.copy(home);
         holder.rotation.y = side === 0 ? 0.75 : -0.75;
         if (list.length > 1) holder.scale.setScalar(0.86);
-        holder.add(pet.root, shield);
+        holder.add(pet.root);
         s.add(holder);
-        // кольцо стихии под ногами
-        const ring = new THREE.Mesh(
-          new THREE.RingGeometry(0.95, 1.08, 48),
-          new THREE.MeshBasicMaterial({ color: ELEMENTS[p.element].color, transparent: true, opacity: 0.85, side: THREE.DoubleSide }),
-        );
-        ring.rotation.x = -Math.PI / 2;
-        ring.position.set(home.x, 0.215, home.z);
-        ring.scale.setScalar(holder.scale.x);
-        ring.name = "ering";
-        this.track(ring);
-        s.add(ring);
+        // щит живёт в слое эффектов и ходит за бойцом
+        shield.mesh.position.x = home.x;
+        shield.mesh.position.z = home.z;
+        shield.mesh.rotation.y = side === 0 ? Math.PI / 2 : -Math.PI / 2;
+        this.fx.add(shield.mesh);
+        const ring = makeSigil(new THREE.Color(ELEMENTS[p.element].color).getHex());
+        ring.mesh.position.set(home.x, FLOOR + 0.012, home.z);
+        ring.mesh.scale.setScalar(holder.scale.x);
+        this.track(ring.mesh);
+        this.fx.add(ring.mesh);
+        this.sigils.push(ring);
         this.units.push({ pet, holder, shield, side: side as 0 | 1, element: p.element, home, ko: false, cheer: false });
       }),
     );
 
     // метка цели в бою 2 на 2
-    this.marker = this.track(new THREE.Mesh(new THREE.RingGeometry(1.12, 1.24, 6), new THREE.MeshBasicMaterial({ color: 0xffd23f, transparent: true, opacity: 0.9, side: THREE.DoubleSide })));
-    this.marker.rotation.x = -Math.PI / 2;
-    this.marker.visible = false;
-    s.add(this.marker);
+    this.marker = makeSigil(0xffc23f, true);
+    this.track(this.marker.mesh);
+    this.marker.mesh.visible = false;
+    this.fx.add(this.marker.mesh);
 
-    // искры, которые медленно поднимаются над ареной
-    const n = 120;
-    const pos = new Float32Array(n * 3);
-    for (let i = 0; i < n; i++) {
-      const r = Math.random() * 4.2;
-      const a2 = Math.random() * Math.PI * 2;
-      pos.set([Math.cos(a2) * r, Math.random() * 5, Math.sin(a2) * r], i * 3);
+    // огонь в жаровнях: свет дают две средние
+    this.flames = makeFlames(this.place.fires);
+    this.fx.add(this.flames.mesh, this.bright.points, this.soft.points);
+    for (const i of [1, 2]) {
+      const l = new THREE.PointLight(0xff8a3c, 14, 9);
+      l.position.copy(this.place.fires[i]).add(V(0, 0.6, 0.4));
+      this.fireLights.push(l);
+      s.add(l);
     }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-    this.sparks = new THREE.Points(g, new THREE.PointsMaterial({ color: 0xb9a8ff, size: 0.05, transparent: true, opacity: 0.8 }));
-    this.track(this.sparks);
-    s.add(this.sparks);
+    for (let i = 0; i < 4; i++) {
+      const o = { ...makeOrb(), busy: false };
+      const k = { ...makeShock(), busy: false };
+      for (const m of [o.mesh, k.ring, k.star]) this.track(m), this.fx.add(m);
+      this.orbs.push(o);
+      this.shocks.push(k);
+    }
+
+    // кадр проходит через мягкие тени в углах, свечение и плёночные цвета
+    const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 });
+    this.composer = new EffectComposer(this.renderer, rt);
+    this.composer.addPass(new RenderPass(s, this.camera));
+    this.ao = new GTAOPass(s, this.camera, 4, 4);
+    this.ao.updateGtaoMaterial({ radius: 0.45, distanceExponent: 1.4, thickness: 1, scale: 1.25, samples: 12 });
+    // мягкие тени размыты, им хватает половины точек
+    const size = this.ao.setSize.bind(this.ao);
+    this.ao.setSize = (w, h) => size(Math.ceil(w / 2), Math.ceil(h / 2));
+    const draw = this.ao.render.bind(this.ao);
+    this.ao.render = (...x) => {
+      this.fx.visible = false;
+      draw(...x);
+      this.fx.visible = true;
+    };
+    this.composer.addPass(this.ao);
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(4, 4), 0.42, 0.55, 1.15);
+    this.composer.addPass(this.bloom);
+    this.composer.addPass(new OutputPass());
 
     if (import.meta.env.DEV) (window as any).__arena = this;
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(host);
     this.resize();
     s.add(this.spell);
-    // образцы боевых эффектов: материалы готовятся до боя, а не в момент удара
-    for (const m of [this.ballMat(0xffffff), this.trailMat(0xffffff), this.bitMat(0xffffff)]) {
-      const o = new THREE.Mesh(this.bitGeo, m);
-      o.visible = false;
-      this.track(o);
-      s.add(o);
-    }
     this.ease(this.gov.look);
+    this.born = settings().calm ? -9 : 0;
     this.aim(0);
-    void warmUp(this.renderer, s, this.camera).then(() => {
-      if (!this.dead) this.loop();
+    // материалы готовятся под тот же вид кадра, в котором их потом рисуют
+    if (!this.plain) this.renderer.setRenderTarget(this.composer.renderTarget1);
+    const hidden: THREE.Object3D[] = [];
+    this.fx.traverse((o) => !o.visible && hidden.push(o));
+    hidden.forEach((o) => (o.visible = true));
+    const ready = warmUp(this.renderer, s, this.camera);
+    hidden.forEach((o) => (o.visible = false));
+    this.renderer.setRenderTarget(null);
+    void ready.then(() => {
+      if (this.dead) return;
+      this.t0 = performance.now();
+      this.loop();
     });
   }
-  private ballMat = (color: number) => new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 2.5 });
-  private trailMat = (color: number) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.7 });
-  private bitMat = (color: number) => new THREE.MeshBasicMaterial({ color, transparent: true });
   private ratio() {
     return fitRatio(this.host.clientWidth, this.host.clientHeight, 2, 2) * [1, 0.9, 0.8, 0.7, 0.6][this.gov.look];
   }
@@ -150,84 +212,23 @@ export class Arena3D {
     this.resize();
     this.units.forEach((u) => u.pet.fluff(l < 1 ? 1 : l < 3 ? 0.5 : 0.25));
     if (l > 1) resizeShadow(this.key, 1024);
+    this.ao.enabled = l < 1;
+    this.bloom.enabled = settings().glow;
+    // на слабых устройствах рисуем сразу на экран, без обработки кадра
+    this.plain = l > 2;
   }
 
-  private track<T extends THREE.Mesh | THREE.Points>(m: T) {
+  private track<T extends THREE.Mesh>(m: T) {
     this.disposables.push(m.geometry, m.material as THREE.Material);
     return m;
-  }
-
-  private buildWorld() {
-    const s = this.scene;
-    s.environment = envFor(this.renderer);
-    s.environmentIntensity = 0.45;
-    const key = (this.key = studioLights(s, 2048, 0.3));
-    key.intensity = 3.1;
-    key.position.set(4.6, 6.6, 4);
-    key.shadow.radius = 4;
-    Object.assign(key.shadow.camera, { left: -5, right: 5, top: 5, bottom: -5, far: 22 });
-    key.shadow.camera.updateProjectionMatrix();
-
-    // вечернее небо острова со звёздами
-    const day = daylight(0.8);
-    this.shared.uNight.value = 0.75;
-    const sky = makeSky(this.shared);
-    sky.u.top.value.copy(day.top);
-    sky.u.mid.value.copy(day.mid);
-    sky.u.hor.value.copy(day.hor);
-    this.shared.uSunC.value.copy(day.sun);
-    this.shared.uFog.value.copy(day.fog);
-    this.shared.uSun.value.set(-0.7, 0.28, -0.75).normalize();
-    this.track(sky.mesh);
-    s.add(sky.mesh);
-
-    // большой остров с каменным кругом и маленькие вдали
-    const main = makeIslet({ r: 5.3, blades: 5200, seed: 12, court: 4.05 });
-    main.root.position.y = 0.13;
-    this.islets.push(main);
-    s.add(main.root);
-    [
-      [-9, -1.6, -11, 1.5],
-      [8.5, 0.6, -14, 1.8],
-      [-3.5, 2.6, -19, 1.3],
-      [14, -2.4, -9, 1.2],
-      [-15, 1.4, -17, 1.7],
-    ].forEach(([x, y, z, r], i) => {
-      const it = makeIslet({ r, blades: 420, seed: 21 + i });
-      it.root.position.set(x, y, z);
-      it.root.userData.y = y;
-      this.islets.push(it);
-      s.add(it.root);
-    });
-    const glow = (r: number, w: number, color: number) => {
-      const m = this.track(new THREE.Mesh(new THREE.RingGeometry(r, r + w, 96), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.75, side: THREE.DoubleSide })));
-      m.rotation.x = -Math.PI / 2;
-      m.position.y = 0.214;
-      s.add(m);
-    };
-    glow(3.92, 0.06, 0x5ef2ff);
-
-    // светильники по задней дуге, чтобы не заслонять бойцов
-    for (let i = 0; i < 6; i++) {
-      const a = Math.PI * (1.08 + (i / 5) * 0.84);
-      const x = Math.cos(a) * 4.55;
-      const z = Math.sin(a) * 4.55;
-      const post = this.track(new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.08, 1.5, 12), new THREE.MeshStandardMaterial({ color: 0x4a3230, roughness: 0.8 })));
-      post.position.set(x, 0.85, z);
-      post.castShadow = true;
-      const color = i % 2 ? 0xffc46a : 0xff9ad5;
-      const orb = this.track(new THREE.Mesh(new THREE.SphereGeometry(0.2, 20, 14), new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 1.6 })));
-      orb.position.set(x, 1.7, z);
-      orb.name = "orb";
-      orb.userData.phase = i;
-      s.add(post, orb);
-    }
   }
 
   private resize() {
     const w = this.host.clientWidth || 1;
     const h = this.host.clientHeight || 1;
     this.renderer.setSize(w, h, false);
+    this.composer?.setPixelRatio(this.renderer.getPixelRatio());
+    this.composer?.setSize(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }
@@ -236,8 +237,8 @@ export class Arena3D {
   setTarget(u: number) {
     this.markerAt = u;
     const x = this.units[u];
-    this.marker.visible = !!x && !x.ko;
-    if (x) this.marker.position.set(x.home.x, 0.22, x.home.z);
+    this.marker.mesh.visible = !!x && !x.ko;
+    if (x) this.marker.mesh.position.set(x.home.x, FLOOR + 0.016, x.home.z);
   }
 
   private loop = () => {
@@ -246,7 +247,7 @@ export class Arena3D {
     // между ударами, когда игрок отошёл, арене хватает 30 кадров
     const calm = !this.tweens.length && resting(now);
     if (!this.pace.tick(now, calm ? 30 : this.gov.cap)) return;
-    const t = (now - this.t0) / 1000;
+    const t = (this.t = (now - this.t0) / 1000);
     // твины
     this.tweens = this.tweens.filter((tw) => {
       const k = Math.min(1, (now - tw.t0) / tw.dur);
@@ -260,44 +261,71 @@ export class Arena3D {
     if (raw > 3 || calm) this.gov.rest();
     else if (raw) this.gov.frame(raw, this.pace.hz);
     const dt = Math.min(0.05, raw);
-    const beat = dt * 60; // скорость мелочей не зависит от частоты кадров
     this.last = now;
     this.units.forEach((u, i) => {
       if (u.ko) return;
-      u.pet.root.position.y = 0.2 + (u.cheer ? Math.abs(Math.sin(t * 6 + i)) * 0.5 : 0);
+      u.pet.root.position.y = FLOOR + (u.cheer ? Math.abs(Math.sin(t * 6 + i)) * 0.5 : 0);
       u.pet.update({ t: t + i * 1.7, dt, busy: true });
     });
-    this.shared.uTime.value = t;
-    this.islets.forEach((q, i) => {
-      q.update(t);
-      if (i) q.root.position.y = q.root.userData.y + Math.sin(t * 0.5 + i * 2) * 0.18;
-    });
-    if (this.marker.visible) {
-      this.marker.rotation.z = t * 1.5;
-      (this.marker.material as THREE.MeshBasicMaterial).opacity = 0.55 + Math.sin(t * 6) * 0.35;
-    }
-    this.scene.traverse((o) => {
-      if (o.name === "orb") o.position.y += Math.sin(t * 2 + o.userData.phase) * 0.004 * beat;
-    });
-    const sp = this.sparks.geometry.getAttribute("position") as THREE.BufferAttribute;
-    for (let i = 0; i < sp.count; i++) {
-      let y = sp.getY(i) + 0.006 * beat;
-      if (y > 5) y = 0.2;
-      sp.setY(i, y);
-    }
-    sp.needsUpdate = true;
-    this.renderer.render(this.scene, this.camera);
+    this.live(t, dt);
+    if (this.plain) this.renderer.render(this.scene, this.camera);
+    else this.composer.render(dt);
   };
 
-  /** Камера: медленный облёт, на узком экране отходит дальше. */
+  /** Огонь, пыль, трибуны и руны живут всё время. */
+  private live(t: number, dt: number) {
+    this.place.update(t);
+    this.flames.update(t);
+    this.fireLights.forEach((l, i) => (l.intensity = 13 + Math.sin(t * 11 + i * 4) * 2 + Math.sin(t * 23 + i) * 1.6));
+    const h = this.renderer.domElement.height;
+    this.bright.update(t, h, this.camera.fov);
+    this.soft.update(t, h, this.camera.fov);
+    for (const u of this.sigils) u.u.uT.value = t;
+    for (const o of this.orbs) o.u.uT.value = t;
+    this.units.forEach((u, i) => {
+      u.shield.u.uT.value = t;
+      u.shield.u.uHit.value += dt;
+      this.sigils[i].u.uA.value = u.ko ? 0 : 0.8 + Math.sin(t * 2 + i) * 0.2;
+    });
+    this.marker.u.uT.value = t;
+    this.excite = Math.max(this.units.some((u) => u.cheer) ? 1 : 0.1, this.excite - dt * 0.45);
+    this.place.cheer(this.excite);
+    this.runeK = Math.max(0, this.runeK - dt * 1.3);
+    this.place.runes(this.runeC, 0.8 + Math.sin(t * 1.4) * 0.25 + this.runeK * 2.6);
+    // искры и дым жаровен, пылинки в лучах солнца
+    if (t < this.emitAt) return;
+    this.emitAt = t + 0.06;
+    const f = this.place.fires[Math.floor(Math.random() * 4)];
+    this.bright.add({ at: f.clone().add(V(rnd(-0.2, 0.2), rnd(0.1, 0.5), rnd(-0.2, 0.2))), vel: V(rnd(-0.2, 0.4), rnd(0.7, 1.6), rnd(-0.2, 0.2)), life: rnd(1, 2.6), size: rnd(0.03, 0.06), color: FX[0].glow, kind: Kind.Glow, drag: 0.5 });
+    if (Math.random() < 0.3) this.soft.add({ at: f.clone().add(V(0, 1, 0)), vel: V(rnd(0, 0.3), rnd(0.5, 0.9), 0), life: 3.4, size: 0.5, color: new THREE.Color(0.2, 0.17, 0.16), kind: Kind.Smoke, drag: 0.3, grow: 2.2 });
+    if (Math.random() < 0.6) this.bright.add({ at: V(rnd(-5, 5), rnd(0.4, 3.6), rnd(-5, 4)), vel: V(rnd(0.05, 0.3), rnd(-0.05, 0.12), rnd(-0.1, 0.1)), life: rnd(3, 6), size: rnd(0.015, 0.035), color: new THREE.Color(0.8, 0.55, 0.3), kind: Kind.Glow, drag: 0.15 });
+  }
+
+  /** Камера: низкий ракурс и медленный облёт. В начале боя слетает с трибун, на ударе наезжает. */
   private aim(t: number, beat = 1) {
     const aspect = this.camera.aspect;
-    const dist = (this.team ? 9 : 8.2) * Math.max(1, (this.team ? 1.35 : 1.2) / aspect);
-    const ang = Math.sin(t * 0.18) * 0.32;
-    const sh = this.shake > 0 ? (Math.random() - 0.5) * this.shake : 0;
-    this.shake = Math.max(0, this.shake - 0.02 * beat);
-    this.camera.position.set(Math.sin(ang) * dist + sh, 3.1 + dist * 0.14 + sh * 0.5, Math.cos(ang) * dist);
-    this.camera.lookAt(0, this.team ? 0.7 : 0.95, 0);
+    const fit = Math.max(1, (this.team ? 1.5 : 1.3) / aspect);
+    const k = ease(Math.min(1, Math.max(0, (t - this.born) / 2.8)));
+    const far = 1 - k;
+    const calm = settings().calm;
+    this.push = Math.max(0, this.push - 0.022 * beat);
+    const p = calm ? 0 : this.push * this.push * (3 - 2 * this.push);
+    const dist = (this.team ? 8.3 : 6.9) * fit * (1 - p * 0.13) + far * 3;
+    const ang = (calm ? 0 : Math.sin(t * 0.17) * 0.24) + far * 0.75;
+    const amp = this.shake > 0 ? this.shake : 0;
+    this.shake = Math.max(0, this.shake - 0.016 * beat);
+    // дрожь из двух волн: мягче, чем случайные скачки
+    const sx = Math.sin(t * 61) * amp * 0.3 + Math.sin(t * 97) * amp * 0.16;
+    const sy = Math.sin(t * 73 + 1) * amp * 0.26;
+    this.camera.position.set(Math.sin(ang) * dist + sx, 1.75 + (dist - 7) * 0.16 + far * 4.2 - p * 0.25 + sy, Math.cos(ang) * dist);
+    const mid = V(0, (this.team ? 1.35 : 1.5) + (fit - 1) * 0.5, 0);
+    this.look.lerp(mid.lerp(this.focus, p * 0.4), Math.min(1, 0.14 * beat));
+    this.camera.lookAt(this.look);
+    const fov = 38 - p * 4;
+    if (Math.abs(this.camera.fov - fov) > 0.01) {
+      this.camera.fov = fov;
+      this.camera.updateProjectionMatrix();
+    }
   }
 
   private tween(dur: number, fn: (k: number) => void) {
@@ -323,8 +351,8 @@ export class Arena3D {
     const old = mats.map((m) => [m.emissive.clone(), m.emissiveIntensity] as const);
     return this.tween(380, (k) => {
       mats.forEach((m, j) => {
-        m.emissive.copy(old[j][0]).lerp(new THREE.Color(0xffffff), 1 - k);
-        m.emissiveIntensity = old[j][1] + (1 - k) * 1.2;
+        m.emissive.copy(old[j][0]).lerp(new THREE.Color(0.42, 0.2, 0.12), 1 - k);
+        m.emissiveIntensity = old[j][1] + (1 - k) ** 2 * 0.3;
       });
     });
   }
@@ -335,101 +363,151 @@ export class Arena3D {
     const d = this.units[u].home.clone().sub(this.units[from].home).setY(0).normalize().applyAxisAngle(new THREE.Vector3(0, 1, 0), -this.units[u].holder.rotation.y);
     const p = this.units[u].pet.root;
     const side = this.units[u].side === 0 ? -1 : 1;
-    return this.tween(420, (k) => {
-      const s = Math.sin(k * Math.PI);
+    return this.tween(460, (k) => {
+      const s = Math.sin(Math.min(1, k * 1.4) ** 0.6 * Math.PI) * (k < 0.72 ? 1 : 0);
       p.position.x = d.x * s * 0.35 * power;
       p.position.z = d.z * s * 0.35 * power;
       p.rotation.z = -side * s * 0.25 * power;
     });
   }
 
-  private dash(u: number, target: number) {
+  /** Прыжок к цели: присел, прыгнул, ударил, вернулся. clash — соперник прыгает навстречу. */
+  private dash(u: number, target: number, clash: boolean) {
     const h = this.units[u].holder;
     const from = this.units[u].home;
     const d = this.units[target].home.clone().sub(from).setY(0);
-    const len = Math.min(1.6, d.length() * 0.45);
-    d.normalize().multiplyScalar(len);
-    return this.tween(520, (k) => {
-      const s = k < 0.45 ? ease(k / 0.45) : 1 - ease((k - 0.45) / 0.55);
-      h.position.set(from.x + d.x * s, 0, from.z + d.z * s);
-      this.units[u].pet.root.rotation.x = s * 0.25;
+    const len = clash ? d.length() * 0.5 - 0.62 : d.length() - 1.35;
+    d.normalize();
+    this.dust(from, 6, d.clone().multiplyScalar(-1));
+    const body = this.units[u].pet.root;
+    let landed = false;
+    return this.tween(900, (k) => {
+      const crouch = k < 0.2 ? Math.sin((k / 0.2) * Math.PI) : 0;
+      const go = k < 0.16 ? 0 : k < 0.44 ? ((k - 0.16) / 0.28) ** 1.6 : k < 0.54 ? 1 : 1 - ease((k - 0.54) / 0.46);
+      const fly = k > 0.16 && k < 0.44 ? Math.sin(((k - 0.16) / 0.28) * Math.PI) : 0;
+      const back = k > 0.54 ? Math.sin(((k - 0.54) / 0.46) * Math.PI) : 0;
+      h.position.set(from.x + d.x * (len * go - crouch * 0.18), fly * 0.42 + back * 0.22, from.z + d.z * (len * go - crouch * 0.18));
+      body.rotation.x = -crouch * 0.18 + fly * 0.3 + (k > 0.4 && k < 0.56 ? 0.34 : 0);
+      body.scale.y = this.scaleOf(u) * (1 - crouch * 0.16);
+      if (k > 0.97 && !landed) (landed = true), this.dust(from, 4);
+      if (k >= 1) h.position.copy(from), (body.rotation.x = 0);
     });
+  }
+  private scales = new Map<number, number>();
+  private scaleOf(u: number) {
+    if (!this.scales.has(u)) this.scales.set(u, this.units[u].pet.root.scale.y);
+    return this.scales.get(u)!;
   }
 
   private shieldUp(u: number) {
-    const m = this.units[u].shield;
-    const mat = m.material as THREE.MeshStandardMaterial;
-    m.visible = true;
-    return this.tween(900, (k) => {
-      const s = k < 0.2 ? ease(k / 0.2) : 1;
-      m.scale.setScalar(0.6 + s * 0.4);
-      mat.opacity = (k < 0.75 ? 0.32 : 0.32 * (1 - (k - 0.75) / 0.25)) * s;
-      if (k >= 1) m.visible = false;
+    const s = this.units[u].shield;
+    const size = this.units[u].holder.scale.x;
+    s.mesh.visible = true;
+    s.u.uHit.value = 0;
+    return this.tween(1050, (k) => {
+      const q = k < 0.2 ? ease(k / 0.2) : 1;
+      s.mesh.scale.setScalar(size * (0.5 + q * 0.5));
+      s.u.uA.value = q * (k < 0.75 ? 1 : 1 - (k - 0.75) / 0.25);
+      if (k >= 1) s.mesh.visible = false;
     });
   }
 
+  /** Стихия: сила собирается перед питомцем, потом летит в цель. broken — сбита на полпути. */
   private projectile(u: number, target: number, broken: boolean) {
-    const color = ELEMENTS[this.units[u].element].color;
-    const ball = new THREE.Mesh(this.ballGeo, this.ballMat(color));
-    const light = this.spell;
-    light.color.setHex(color);
-    light.intensity = 25;
+    const orb = this.orbs.find((o) => !o.busy);
+    if (!orb) return Promise.resolve();
+    orb.busy = true;
+    const el = this.units[u].element;
+    const x = FX[el];
+    orb.u.uK.value = el;
     const from = this.units[u].home;
     const to = this.units[target].home;
-    ball.position.set(from.x, 1, from.z);
-    this.scene.add(ball);
-    const trail: THREE.Mesh[] = [];
-    let last = 0;
-    return this.tween(broken ? 380 : 560, (k) => {
-      const kk = broken ? k * 0.5 : k;
-      ball.position.set(from.x + (to.x - from.x) * kk, 1 + Math.sin(kk * Math.PI) * 0.9, from.z + (to.z - from.z) * kk);
-      ball.rotation.set(k * 8, k * 6, 0);
-      light.position.copy(ball.position);
-      if (k - last > 0.08) {
-        last = k;
-        const t = new THREE.Mesh(this.trailGeo, this.trailMat(color));
-        t.position.copy(ball.position);
-        this.scene.add(t);
-        trail.push(t);
-      }
-      trail.forEach((t) => {
-        const mm = t.material as THREE.MeshBasicMaterial;
-        mm.opacity *= 0.9;
-        t.scale.multiplyScalar(0.94);
-      });
-      if (k >= 1) {
-        light.intensity = 0;
-        // разлёт осколков
-        this.burst(ball.position.clone(), color, broken ? 10 : 18);
-        for (const t of [ball, ...trail]) {
-          this.scene.remove(t);
-          (t.material as THREE.Material).dispose();
+    const dir = to.clone().sub(from).normalize();
+    const a = from.clone().addScaledVector(dir, 0.75).setY(1.15);
+    const b = to.clone().addScaledVector(dir, -0.45).setY(0.95);
+    const m = orb.mesh;
+    m.visible = true;
+    this.spell.color.copy(x.glow).multiplyScalar(0.5);
+    this.runeC.copy(x.glow).multiplyScalar(0.5);
+    this.runeK = 1;
+    let next = 0;
+    return this.tween(broken ? 640 : 760, (k) => {
+      const charge = Math.min(1, k / 0.42);
+      const fly = Math.max(0, (k - 0.42) / 0.58) * (broken ? 0.5 : 1);
+      m.position.lerpVectors(a, b, fly ** 1.25);
+      m.position.y += Math.sin(fly * Math.PI) * 0.55;
+      m.scale.setScalar(ease(charge) * (1 + Math.sin(k * 40) * 0.04));
+      m.rotation.set(k * 5, k * 7, 0);
+      orb.u.uA.value = 1;
+      this.spell.position.copy(m.position);
+      this.spell.intensity = 13 * charge;
+      if (k >= next) {
+        next = k + 0.022;
+        if (charge < 1) {
+          // искры слетаются к шару
+          const off = V().randomDirection().multiplyScalar(rnd(0.6, 1));
+          this.bright.add({ at: m.position.clone().add(off), vel: off.multiplyScalar(-3), life: 0.34, size: 0.09, color: x.glow, kind: Kind.Glow, drag: 0.6 });
+        } else {
+          for (let i = 0; i < 2; i++) this.bright.add({ at: m.position.clone().add(V().randomDirection().multiplyScalar(0.16)), vel: V().randomDirection().multiplyScalar(0.5), life: rnd(0.3, 0.7), size: rnd(0.12, 0.3), color: x.glow, kind: Kind.Glow, drag: 2 });
+          this.soft.add({ at: m.position.clone(), vel: V().randomDirection().multiplyScalar(0.7), life: rnd(0.6, 1), size: x.size * rnd(0.6, 1), color: x.bit, kind: x.kind, g: el === 0 ? -0.6 : 4, drag: 1.5, grow: el === 0 ? 1 : 0 });
         }
+      }
+      if (k >= 1) {
+        this.spell.intensity = 0;
+        m.visible = orb.busy = false;
+        this.blast(m.position, el, broken ? 0.5 : 1);
       }
     });
   }
 
-  private burst(at: THREE.Vector3, color: number, n: number) {
-    const parts: { m: THREE.Mesh; v: THREE.Vector3 }[] = [];
-    const geo = this.bitGeo;
-    const mat = this.bitMat(color);
-    for (let j = 0; j < n; j++) {
-      const m = new THREE.Mesh(geo, mat);
-      m.position.copy(at);
-      this.scene.add(m);
-      parts.push({ m, v: new THREE.Vector3().randomDirection().multiplyScalar(0.06 + Math.random() * 0.06) });
+  /** Стихия взорвалась: вспышка, волна и разлёт. */
+  private blast(at: THREE.Vector3, el: Element, k: number) {
+    const x = FX[el];
+    this.shock(at, x.glow, k);
+    for (let i = 0; i < 34 * k; i++) this.bright.add({ at, vel: V().randomDirection().multiplyScalar(rnd(1.5, 5)).add(V(0, 1, 0)), life: rnd(0.4, 1.1), size: rnd(0.05, 0.16), color: x.glow, kind: Kind.Glow, g: 5, drag: 1.6 });
+    for (let i = 0; i < 26 * k; i++) this.soft.add({ at, vel: V().randomDirection().multiplyScalar(rnd(1, 3.6)).add(V(0, 1.4, 0)), life: rnd(0.8, 1.7), size: x.size * rnd(0.6, 1.3), color: x.bit, kind: x.kind, g: [-0.5, 8, 2.4][el], drag: 1.4, grow: el === 0 ? 1.4 : 0 });
+  }
+
+  private dust(at: THREE.Vector3, n: number, dir?: THREE.Vector3) {
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * TAU;
+      const v = V(Math.cos(a), rnd(0.15, 0.5), Math.sin(a)).multiplyScalar(rnd(0.5, 1.4));
+      if (dir) v.addScaledVector(dir, 1.1);
+      this.soft.add({ at: V(at.x + Math.cos(a) * 0.25, FLOOR + 0.1, at.z + Math.sin(a) * 0.25), vel: v, life: rnd(0.7, 1.4), size: rnd(0.3, 0.6), color: DUST, kind: Kind.Smoke, g: -0.1, drag: 2, grow: 1.6 });
     }
-    this.tween(600, (k) => {
-      for (const p of parts) {
-        p.m.position.add(p.v);
-        p.v.y -= 0.004;
-      }
-      mat.opacity = 1 - k;
-      if (k >= 1) {
-        parts.forEach((p) => this.scene.remove(p.m));
-        mat.dispose();
-      }
+  }
+
+  private shock(at: THREE.Vector3, color: THREE.Color, k: number) {
+    const s = this.shocks.find((q) => !q.busy);
+    if (!s) return;
+    s.busy = true;
+    s.u.uC.value.copy(color);
+    s.ring.position.set(at.x, FLOOR + 0.03, at.z);
+    s.star.position.copy(at);
+    s.ring.scale.setScalar(1.3 + k * 1.3);
+    s.ring.visible = s.star.visible = true;
+    void this.tween(650, (q) => {
+      s.u.uK.value = q;
+      if (q >= 1) s.busy = s.ring.visible = s.star.visible = false;
     });
+  }
+
+  /** Удар лапой: искры, вспышка и пыль из-под ног. */
+  private smack(u: number, from: number, big: boolean) {
+    const h = this.units[u].home;
+    const d = h.clone().sub(this.units[from].home).setY(0).normalize();
+    const at = h.clone().addScaledVector(d, -0.55).setY(0.95);
+    this.shock(at, new THREE.Color(1.6, 1.15, 0.7), big ? 1 : 0.5);
+    for (let i = 0; i < (big ? 30 : 16); i++) this.bright.add({ at, vel: V().randomDirection().multiplyScalar(rnd(1, 3.4)).addScaledVector(d, 1.8), life: rnd(0.25, 0.7), size: rnd(0.04, 0.09), color: new THREE.Color(2.2, 1.3, 0.5), kind: Kind.Glow, g: 6, drag: 1.2 });
+    this.dust(h, big ? 12 : 7, d);
+  }
+
+  private confetti(at: THREE.Vector3) {
+    for (let i = 0; i < 60; i++) {
+      const c = new THREE.Color().setHSL(Math.random(), 0.8, 0.5);
+      this.soft.add({ at, vel: V(rnd(-2.4, 2.4), rnd(2, 5.5), rnd(-2, 2)), life: rnd(1.8, 3.4), size: rnd(0.1, 0.18), color: c, kind: Kind.Leaf, g: 2.6, drag: 1 });
+      if (i % 2) this.bright.add({ at, vel: V(rnd(-2, 2), rnd(2, 5), rnd(-2, 2)), life: rnd(0.8, 2), size: rnd(0.04, 0.1), color: new THREE.Color(2.2, 1.5, 0.4), kind: Kind.Glow, g: 2, drag: 0.9 });
+    }
   }
 
   /** Общая анимация раунда: приёмы, попадания, цифры урона. */
@@ -437,18 +515,27 @@ export class Arena3D {
     const run: Promise<void>[] = [];
     for (const a of acts) {
       if (a.noEnergy) this.say(a.u, "мало энергии", "fx-note", 2.6);
-      if (a.move === 0) run.push(this.dash(a.u, a.target));
+      if (a.move === 0) run.push(this.dash(a.u, a.target, acts.some((b) => b.u === a.target && b.move === 0 && b.target === a.u)));
       else if (a.move === 1) run.push(this.shieldUp(a.u));
       else run.push(this.projectile(a.u, a.target, a.fizzled));
     }
-    await this.wait(acts.some((a) => a.move === 2) ? 470 : 260);
+    this.push = 1;
+    this.focus.copy(hits.length ? this.units[hits[0].to].home : V()).setY(1);
+    await this.wait(acts.some((a) => a.move === 2 && !a.fizzled) ? 750 : 390);
+    if (this.dead) return;
+    if (hits.length) this.onImpact?.();
     const hitUnits = [...new Set(hits.map((h) => h.to))];
     for (const u of hitUnits) {
       const mine = hits.filter((h) => h.to === u);
       const big = mine.some((h) => h.kind === "special" || h.crit);
       this.flash(u);
       this.knock(u, mine[0].from, big ? 1.4 : 0.8);
-      if (settings().shake) this.shake = Math.max(this.shake, big ? 0.35 : 0.15);
+      this.units[u].shield.u.uHit.value = 0;
+      if (mine.some((h) => h.kind !== "special")) this.smack(u, mine[0].from, big);
+      else this.dust(this.units[u].home, 8);
+      this.push = 1;
+      this.excite = Math.max(this.excite, big ? 1 : 0.6);
+      if (settings().shake) this.shake = Math.max(this.shake, big ? 0.38 : 0.18);
       mine.forEach((h, j) =>
         setTimeout(() => this.say(u, `${h.crit ? "КРИТ " : ""}−${h.dmg}`, h.kind === "special" ? "fx-special" : h.kind === "counter" ? "fx-counter" : h.crit ? "fx-crit" : "fx-dmg"), j * 180),
       );
@@ -485,7 +572,7 @@ export class Arena3D {
     await this.playActs(acts, hits);
     // упавшие в этом раунде
     r.hp.forEach((hs, s) => hs.forEach((hp, k) => hp <= 0 && !this.units[idx(s, k)].ko && this.down(idx(s, k))));
-    if (this.markerAt >= 0 && this.units[this.markerAt]?.ko) this.marker.visible = false;
+    if (this.markerAt >= 0 && this.units[this.markerAt]?.ko) this.marker.mesh.visible = false;
   }
 
   private down(u: number) {
@@ -494,14 +581,15 @@ export class Arena3D {
     const dir = x.side === 0 ? -1 : 1;
     this.tween(700, (k) => {
       x.pet.root.rotation.z = -dir * ease(k) * 1.45;
-      x.pet.root.position.y = 0.2 + ease(k) * 0.18;
+      x.pet.root.position.y = FLOOR + ease(k) * 0.18;
     });
+    setTimeout(() => !this.dead && this.dust(x.home, 12), 420);
     this.say(u, "K.O.", "fx-ko", 2.4);
   }
 
   /** Финал: проигравшие падают, победители прыгают от радости. hp — по бойцам в порядке A…, B…. */
   finish(w: 0 | 1 | 2, hp: number[]) {
-    this.marker.visible = false;
+    this.marker.mesh.visible = false;
     this.units.forEach((x, u) => {
       if (hp[u] <= 0 && !x.ko) this.down(u);
     });
@@ -510,20 +598,18 @@ export class Arena3D {
         if (x.side !== w || x.ko) return;
         x.cheer = true;
         x.pet.emote("dance");
-        this.burst(new THREE.Vector3(x.home.x, 2.2, x.home.z), 0xffd23f, 26);
-        this.burst(new THREE.Vector3(x.home.x, 1.6, x.home.z), 0xff6ad5, 12);
+        this.confetti(V(x.home.x, 1.9, x.home.z));
       });
   }
 
   dispose() {
     this.dead = true;
     this.unset();
-    for (const g of [this.ballGeo, this.trailGeo, this.bitGeo]) g.dispose();
     cancelAnimationFrame(this.raf);
     this.ro.disconnect();
     this.units.forEach((u) => u.pet.dispose());
     this.disposables.forEach((d) => d.dispose());
-    this.islets.forEach((q) => q.dispose());
+    for (const x of [this.place, this.flames, this.bright, this.soft, this.composer, this.ao, this.bloom]) x.dispose();
     this.renderer.dispose();
     this.renderer.forceContextLoss();
     this.renderer.domElement.remove();
