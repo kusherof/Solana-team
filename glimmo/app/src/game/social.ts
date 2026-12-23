@@ -8,7 +8,8 @@ import type { GlimmoSocial } from "../idl/glimmo_social";
 import gameIdl from "../idl/glimmo.json";
 import type { Glimmo } from "../idl/glimmo";
 import { Pet, TxResult, now } from "./model";
-import { RPC_URL, humanError, petPda, toPet } from "./chain";
+import { connection } from "./rpc";
+import { humanError, petPda, toPet } from "./chain";
 import { basePet } from "./demo";
 import { cleanText, safeName } from "./net";
 import { maskLinks } from "./safety";
@@ -59,7 +60,7 @@ export class ChainSocial implements SocialApi {
   private names = new Map<string, string>();
 
   constructor(wallet: AnchorWallet) {
-    this.conn = new Connection(RPC_URL, "confirmed");
+    this.conn = connection();
     const provider = new AnchorProvider(this.conn, wallet, { commitment: "confirmed" });
     this.program = new Program<GlimmoSocial>(idl as any, provider);
     this.game = new Program<Glimmo>(gameIdl as any, provider);
@@ -87,7 +88,19 @@ export class ChainSocial implements SocialApi {
   }
   /** Есть ли программа в devnet (до первого деплоя её может не быть). */
   async ready(): Promise<boolean> {
-    return !!(await this.conn.getAccountInfo(SOCIAL_ID));
+    const key = `glimmo-social-${SOCIAL_ID.toBase58()}`;
+    try {
+      if (localStorage.getItem(key)) return true; // программа из сети не исчезает, второй раз не спрашиваем
+    } catch {
+      /* пусто */
+    }
+    const ok = !!(await this.conn.getAccountInfo(SOCIAL_ID));
+    try {
+      if (ok) localStorage.setItem(key, "1");
+    } catch {
+      /* пусто */
+    }
+    return ok;
   }
 
   async myName() {

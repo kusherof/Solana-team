@@ -293,6 +293,11 @@ export default function App() {
     }
   }, [mode]);
 
+  const live = useRef(backend);
+  live.current = backend;
+  // чья игра сейчас на экране: режим и кошелёк
+  const who = `${mode}:${mode === "chain" ? wallet?.publicKey.toBase58() ?? "" : ""}`;
+  const loaded = useRef("");
   /** light — тихое обновление по таймеру: без рейтинга, а сбой сети не прячет игру. */
   const refresh = useCallback(async (light?: unknown) => {
     if (!backend) {
@@ -302,22 +307,31 @@ export default function App() {
     }
     try {
       const s = await backend.load();
+      if (live.current !== backend) return; // пока ждали, игрок сменил режим или кошелёк
+      loaded.current = who;
       setState(s);
       setLoadErr(null);
       setSelected((cur) => (cur && s.pets.some((p) => p.key === cur) ? cur : s.pets[0]?.key ?? null));
     } catch (e: any) {
-      if (light === true) return;
+      // игра уже на экране: из-за сбоя сети не прячем её, следующее обновление всё догонит
+      if (light === true || live.current !== backend || loaded.current === who) return;
       setLoadErr(e?.message ?? String(e));
       setState(null);
+      return;
     }
     if (light === true) return;
     backend
       .leaderboard()
       .then(setBoard)
-      .catch(() => setBoard([]));
-  }, [backend]);
+      .catch(() => {});
+  }, [backend, who]);
 
   useEffect(() => {
+    if (loaded.current !== who) {
+      loaded.current = "";
+      setLoadErr(null);
+      setState(null);
+    }
     refresh();
   }, [refresh]);
 
@@ -325,7 +339,7 @@ export default function App() {
   useEffect(() => {
     if (mode !== "chain" || !backend) return;
     const pull = () => !document.hidden && !busyRef.current && refresh(true);
-    const i = setInterval(pull, 12000);
+    const i = setInterval(pull, 15000);
     document.addEventListener("visibilitychange", pull);
     window.addEventListener("focus", pull);
     return () => {
@@ -804,6 +818,7 @@ export default function App() {
               ? "Программа Glimmo пока не опубликована в devnet. Пока можно играть в демо: там всё то же самое, только без кошелька."
               : loadErr}
           </p>
+          {!loadErr.includes("не создана") && <Retry onRetry={() => refresh(true)} />}
           <div className="row-center">
             <button className="btn" onClick={refresh}>
               Повторить
@@ -814,6 +829,8 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {view !== "title" && mode === "chain" && wallet && !DEMO_ONLY && !state && !loadErr && <Connecting onDemo={() => setMode("demo")} />}
 
       {state && params && view === "world" && (
         <Suspense fallback={<p className="view muted">Загружаю мир…</p>}>
@@ -1665,6 +1682,52 @@ function BreedModal({ pets, first, params, food, onClose, onSubmit }: { pets: Pe
         </button>
       </div>
     </Modal>
+  );
+}
+
+/** Сеть не ответила: повторяем сами, с каждым разом чуть реже. */
+function Retry({ onRetry }: { onRetry: () => Promise<unknown> }) {
+  const [left, setLeft] = useState(6);
+  const f = useRef(onRetry);
+  f.current = onRetry;
+  useEffect(() => {
+    let n = 0;
+    let s = 6;
+    let busy = false;
+    const i = setInterval(() => {
+      if (busy || document.hidden) return;
+      setLeft(--s);
+      if (s > 0) return;
+      busy = true;
+      f.current().finally(() => {
+        busy = false;
+        s = Math.min(30, 6 + ++n * 6);
+        setLeft(s);
+      });
+    }, 1000);
+    return () => clearInterval(i);
+  }, []);
+  return <p className="muted small" role="status">{left > 0 ? `Попробую ещё раз сам через ${left} с` : "Пробую ещё раз…"}</p>;
+}
+/** Загрузка из блокчейна. Если она затянулась, объясняем почему. */
+function Connecting({ onDemo }: { onDemo: () => void }) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setSlow(true), 4000);
+    return () => clearTimeout(t);
+  }, []);
+  return (
+    <div className="hero" role="status">
+      <h1>Загружаю питомцев</h1>
+      <p>{slow ? "Сеть Solana devnet отвечает медленно, подождите немного." : "Читаю данные из блокчейна…"}</p>
+      {slow && (
+        <div className="row-center">
+          <button className="btn btn-play" onClick={onDemo}>
+            Играть в демо
+          </button>
+        </div>
+      )}
+    </div>
   );
 }
 

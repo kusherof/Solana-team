@@ -6,6 +6,7 @@ import {
   Connection,
   LAMPORTS_PER_SOL,
   PublicKey,
+  SYSVAR_CLOCK_PUBKEY,
   SYSVAR_SLOT_HASHES_PUBKEY,
   Transaction,
   TransactionInstruction,
@@ -20,9 +21,9 @@ import {
 import idl from "../idl/glimmo.json";
 import type { Glimmo } from "../idl/glimmo";
 import { Backend, GameState, MIN_SATIETY_TO_PLAY, luckyUntil, PLAY_MOOD, PLAY_SATIETY_COST, PLAY_XP, Params, Pet, TxResult, addXp, now, setClockOffset, touchCare, withDecay } from "./model";
+import { connection } from "./rpc";
 import { DuelInfo, DuelSide, FighterRecord, NEW_RECORD, PvpApi, commitOf, loadPlan, planSalt, randomSalt, recoverPlan, savePlan, sha256 } from "./pvp";
 
-export const RPC_URL: string = import.meta.env.VITE_RPC_URL || "https://api.devnet.solana.com";
 export const PROGRAM_ID = new PublicKey((idl as any).address);
 export const explorerTx = (sig: string) => `https://explorer.solana.com/tx/${sig}?cluster=devnet`;
 export const explorerAddr = (a: string) => `https://explorer.solana.com/address/${a}?cluster=devnet`;
@@ -46,6 +47,8 @@ const REVEAL_SECONDS = 86_400;
 const ERRORS: Record<string, string> = {};
 for (const e of (idl as any).errors ?? []) ERRORS[e.name] = e.msg;
 
+const BUSY = "Публичный сервер Solana devnet сейчас перегружен и просит подождать. Питомцы и токены в порядке, они хранятся в блокчейне";
+
 export function humanError(e: any, extra: Record<string, string> = {}): Error {
   const code = e?.error?.errorCode?.code;
   if (code && (extra[code] ?? ERRORS[code])) return new Error(extra[code] ?? ERRORS[code]);
@@ -53,12 +56,13 @@ export function humanError(e: any, extra: Record<string, string> = {}): Error {
   if (msg.includes("User rejected")) return new Error("Транзакция отменена в кошельке");
   if (msg.includes("no record of prior credit"))
     return new Error("На кошельке нет devnet SOL — пополните на faucet.solana.com");
-  if (/failed to fetch|networkerror|load failed/i.test(msg)) return new Error("Нет связи с Solana devnet. Проверьте интернет и повторите");
+  if (/failed to fetch|networkerror|load failed|abort/i.test(msg)) return new Error("Нет связи с Solana devnet. Проверьте интернет и повторите");
   if (/debit an account|insufficient lamports|insufficient funds for rent/i.test(msg)) return new Error("Не хватает тестовых SOL: пополните кошелёк бесплатно, это шаг «Тестовые SOL»");
+  if (/\b429\b|rate limit/i.test(msg)) return new Error(BUSY);
+  if (/\b(403|50[0-9])\b/.test(msg) && /jsonrpc|forbidden|gateway|unavailable|server error/i.test(msg)) return new Error("Сервер тестовой сети Solana сейчас не отвечает. Попробуйте чуть позже");
   if (msg.includes("insufficient")) return new Error("Недостаточно SOL или FOOD");
   if (msg.includes("Blockhash not found") || msg.includes("block height exceeded"))
     return new Error("Сеть не успела подтвердить транзакцию, попробуйте ещё раз");
-  if (msg.includes("429")) return new Error("Тестовая сеть перегружена запросами. Подождите полминуты и повторите");
   if (code === "AccountNotInitialized" && msg.includes("player"))
     return new Error("Сначала заведите питомца: кормушка только для хозяев");
   return new Error(msg.length > 160 ? msg.slice(0, 160) + "…" : msg);
@@ -114,7 +118,7 @@ export class ChainBackend implements Backend, PvpApi {
 
   /** signMessage — бесплатная подпись текста. Есть не у всех кошельков, без неё план хранится только в браузере. */
   constructor(wallet: AnchorWallet, private signMessage?: (m: Uint8Array) => Promise<Uint8Array>) {
-    this.conn = new Connection(RPC_URL, "confirmed");
+    this.conn = connection();
     const provider = new AnchorProvider(this.conn, wallet, { commitment: "confirmed" });
     this.program = new Program<Glimmo>(idl as any, provider);
     this.owner = wallet.publicKey;
@@ -192,7 +196,14 @@ export class ChainBackend implements Backend, PvpApi {
   }
 
   async load(): Promise<GameState> {
-    const info = await this.conn.getAccountInfo(CONFIG);
+    // Всё, что можно, спрашиваем одним запросом: публичный сервер считает именно их число
+    const [[info, playerAcc, foodAcc, me, clock], tokens] = await Promise.all([
+      this.conn.getMultipleAccountsInfo([CONFIG, playerPda(this.owner), foodAta(this.owner), this.owner, SYSVAR_CLOCK_PUBKEY]),
+      // все NFT кошелька на Token-2022: ниже проверим, есть ли у них Pet PDA
+      this.conn.getParsedTokenAccountsByOwner(this.owner, { programId: TOKEN_2022_PROGRAM_ID }),
+    ]).catch((e) => {
+      throw humanError(e);
+    });
     if (!info) throw new Error("Игра ещё не создана в devnet");
     const cfg = this.program.coder.accounts.decode("config", info.data);
     const p = cfg.params;
@@ -215,23 +226,17 @@ export class ChainBackend implements Backend, PvpApi {
 
     // Сверяем часы с блокчейном, чтобы кнопки не загорались раньше времени
     let slot = 0;
-    try {
-      slot = await this.conn.getSlot();
-      const bt = await this.conn.getBlockTime(slot);
-      if (bt) setClockOffset(bt - Math.floor(Date.now() / 1000));
-    } catch {
-      /* не страшно */
+    if (clock && clock.data.length >= 40) {
+      const d = Buffer.from(clock.data);
+      slot = Number(d.readBigUInt64LE(0));
+      setClockOffset(Number(d.readBigInt64LE(32)) - Math.floor(Date.now() / 1000));
     }
 
-    // Ищем все NFT кошелька на Token-2022 и проверяем, есть ли у них Pet PDA
-    const tokens = await this.conn.getParsedTokenAccountsByOwner(this.owner, {
-      programId: TOKEN_2022_PROGRAM_ID,
-    });
     const held = tokens.value
       .map((t) => ({ acc: t.pubkey.toBase58(), info: t.account.data.parsed.info }))
       .filter(({ info }) => info.tokenAmount.amount === "1" && info.tokenAmount.decimals === 0);
     const keys = held.map(({ info }) => petPda(new PublicKey(info.mint)));
-    const accs = keys.length ? await this.program.account.pet.fetchMultiple(keys) : [];
+    const accs = keys.length ? await this.program.account.pet.fetchMultiple(keys).catch((e) => Promise.reject(humanError(e))) : [];
     const pets = accs
       .map((a, i) => {
         if (!a) return null;
@@ -241,16 +246,14 @@ export class ChainBackend implements Backend, PvpApi {
       .filter(Boolean)
       .sort((a, b) => a!.id - b!.id) as Pet[];
 
-    const [sol, food, player] = await Promise.all([
-      this.conn.getBalance(this.owner),
-      this.conn.getTokenAccountBalance(foodAta(this.owner)).catch(() => null),
-      this.program.account.player.fetchNullable(playerPda(this.owner)),
-    ]);
+    const player = playerAcc ? this.program.coder.accounts.decode("player", playerAcc.data) : null;
+    // в аккаунте токена количество лежит с 64-го байта
+    const food = foodAcc && foodAcc.data.length >= 72 ? Number(Buffer.from(foodAcc.data).readBigUInt64LE(64)) : 0;
     return {
       pets: pets.map((p) => (this.pending.plays[p.mint] && p.hatched ? this.played(p, this.pending.plays[p.mint], params).pet : p)),
       params,
-      sol: sol / LAMPORTS_PER_SOL,
-      food: (food ? Number(food.value.amount) : 0) + (this.pending.food ? params.foodPerClaim : 0),
+      sol: (me?.lamports ?? 0) / LAMPORTS_PER_SOL,
+      food: food + (this.pending.food ? params.foodPerClaim : 0),
       lastFoodClaim: Math.max(this.pending.food, player ? player.lastFoodClaim.toNumber() : 0),
       waiting: this.waiting(),
       totalPets: cfg.totalPets.toNumber(),
@@ -429,7 +432,7 @@ export class ChainBackend implements Backend, PvpApi {
 
   // ---------- PvP ----------
   async duels(): Promise<DuelInfo[]> {
-    const all = await this.program.account.duel.all();
+    const all = await this.program.account.duel.all().catch((e) => Promise.reject(humanError(e)));
     const me = this.owner.toBase58();
     const keep = all.filter((x) => x.account.state === 0 || x.account.challenger.equals(this.owner) || x.account.opponent.equals(this.owner));
     const petKeys = [...new Set(keep.flatMap((x) => [x.account.petA.toBase58(), x.account.petB.toBase58()]))].filter((k) => k !== PublicKey.default.toBase58());
