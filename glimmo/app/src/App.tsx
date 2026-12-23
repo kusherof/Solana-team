@@ -41,6 +41,7 @@ import {
 import { MARK_NAMES, SPECIES, TEMPERS, lookOf } from "./game/species";
 import { sfx } from "./game/sound";
 import { setSettings, showSettings, useSettings } from "./game/settings";
+import { OwnServer, ServerStatus } from "./components/Server";
 import SettingsWindow, { FpsMeter, SettingsButton } from "./components/Settings";
 import { Cups, Starfall } from "./components/MiniGames";
 import Arena, { DuelOutcome } from "./components/Arena";
@@ -819,6 +820,12 @@ export default function App() {
               : loadErr}
           </p>
           {!loadErr.includes("не создана") && <Retry onRetry={() => refresh(true)} />}
+          {mode === "chain" && !loadErr.includes("не создана") && (
+            <>
+              <ServerStatus />
+              <OwnServer />
+            </>
+          )}
           <div className="row-center">
             <button className="btn" onClick={refresh}>
               Повторить
