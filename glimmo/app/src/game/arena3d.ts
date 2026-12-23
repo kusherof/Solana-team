@@ -177,6 +177,9 @@ export class Arena3D {
     };
     this.composer.addPass(this.ao);
     this.bloom = new UnrealBloomPass(new THREE.Vector2(4, 4), 0.42, 0.55, 1.15);
+    // одна сломанная точка размывалась бы свечением в чёрный квадрат, как раньше в мире
+    const hp = this.bloom.materialHighPassFilter;
+    hp.fragmentShader = hp.fragmentShader.replace("texture2D( tDiffuse, vUv )", "clamp(texture2D( tDiffuse, vUv ), 0.0, 24.0)");
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
 
