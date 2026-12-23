@@ -1,4 +1,4 @@
-# Деплой программ Glimmo в devnet (игра и glimmo_social — друзья и чат): собирает, деплоит, создаёт игру
+# Деплой программ Glimmo в devnet (игра, glimmo_social — друзья и чат, glimmo_market — рынок): собирает, деплоит, создаёт игру
 # и коммитит адреса программ обратно в ветку.
 # Ключ деплоера (право обновлять программы) хранится зашифрованным в glimmo/deployments/deployer-keys.gpg.
 # Нужен один секрет: Settings → Secrets and variables → Actions → New repository secret,
@@ -79,6 +79,9 @@ jobs:
       - id: social
         name: Друзья и чат — сборка и деплой
         run: PROGRAM=glimmo_social bash scripts/devnet-deploy.sh
+      - id: market
+        name: Рынок — сборка и деплой
+        run: PROGRAM=glimmo_market bash scripts/devnet-deploy.sh
       - name: Зашифровать ключи
         if: always()
         env:
@@ -93,10 +96,10 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           # после сбоя сохраняем только ключ, без недоделанных адресов
-          if [ "$JOB" = success ]; then git add programs/glimmo/src/lib.rs programs/glimmo_social/src/lib.rs Anchor.toml app/src/idl deployments/devnet.json; fi
+          if [ "$JOB" = success ]; then git add programs/glimmo/src/lib.rs programs/glimmo_social/src/lib.rs programs/glimmo_market/src/lib.rs Anchor.toml app/src/idl deployments/devnet.json; fi
           [ -f deployments/deployer-keys.gpg ] && git add deployments/deployer-keys.gpg
           if git diff --cached --quiet; then echo "Нечего коммитить"; exit 0; fi
-          git commit -m "Glimmo: программы в devnet (${{ steps.deploy.outputs.PID_glimmo }}, ${{ steps.social.outputs.PID_glimmo_social }})"
+          git commit -m "Glimmo: программы в devnet (${{ steps.deploy.outputs.PID_glimmo }}, ${{ steps.social.outputs.PID_glimmo_social }}, ${{ steps.market.outputs.PID_glimmo_market }})"
           git stash --quiet || true
           git pull --rebase origin "${GITHUB_REF_NAME}"
           git push origin "HEAD:${GITHUB_REF_NAME}"

@@ -1,0 +1,23 @@
+[package]
+name = "glimmo_market"
+version = "0.1.0"
+description = "Glimmo: рынок питомцев за SOL"
+edition = "2021"
+rust-version = "1.79"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "glimmo_market"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build", "glimmo/idl-build"]
+
+[dependencies]
+anchor-lang = { version = "0.31.1", features = ["init-if-needed"] }
+anchor-spl = { version = "0.31.1", features = ["token_2022", "token_2022_extensions", "associated_token"] }
+glimmo = { path = "../glimmo", features = ["cpi"] }

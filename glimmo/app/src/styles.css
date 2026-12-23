@@ -1313,3 +1313,12 @@ img.pet-photo { animation: photoIn 0.35s ease both; }
 .gift-hero { display: grid; justify-items: center; gap: 4px; text-align: center; }
 .gift-hero p { margin: 0; }
 .gift-hero code { font-size: 12px; word-break: break-all; background: rgba(0, 0, 0, 0.3); padding: 8px 10px; border-radius: 10px; }
+
+/* ---------- рынок ---------- */
+.shop-tabs { padding-bottom: 0; }
+.market-card { display: grid; gap: 8px; justify-items: center; align-content: space-between; padding: 12px; }
+.market-pet { display: grid; justify-items: center; gap: 4px; background: none; border: 0; color: inherit; font: inherit; cursor: pointer; }
+.market-price { font-family: "Unbounded"; font-size: 16px; }
+.market-own { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+.market-sub { font-size: 16px; margin: 14px 0 10px; }
+.filters button.market-sell { background: var(--violet); border-color: var(--violet); color: #fff; }

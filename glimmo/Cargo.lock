@@ -767,6 +767,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "glimmo_market"
+version = "0.1.0"
+dependencies = [
+ "anchor-lang",
+ "anchor-spl",
+ "glimmo",
+]
+
+[[package]]
 name = "glimmo_social"
 version = "0.1.0"
 dependencies = [

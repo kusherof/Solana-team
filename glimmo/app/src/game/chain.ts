@@ -20,10 +20,13 @@ import {
   getAssociatedTokenAddressSync,
 } from "@solana/spl-token";
 import idl from "../idl/glimmo.json";
+import marketIdl from "../idl/glimmo_market.json";
+import type { GlimmoMarket } from "../idl/glimmo_market";
 import type { Glimmo } from "../idl/glimmo";
 import { Backend, GameState, MIN_SATIETY_TO_PLAY, luckyUntil, PLAY_MOOD, PLAY_SATIETY_COST, PLAY_XP, Params, Pet, TxResult, addXp, now, setClockOffset, touchCare, withDecay } from "./model";
 import { connection } from "./rpc";
 import { giftAddress, giftIxs } from "./gift";
+import type { Listing, MarketApi } from "./market";
 import { DuelInfo, DuelSide, FighterRecord, NEW_RECORD, PvpApi, commitOf, loadPlan, planSalt, randomSalt, recoverPlan, savePlan, sha256 } from "./pvp";
 
 export const PROGRAM_ID = new PublicKey((idl as any).address);
@@ -46,15 +49,22 @@ const fighterPda = (pet: PublicKey) => pda(Buffer.from("fighter"), pet.toBuffer(
 /** Окно раскрытия ходов в devnet: сутки. */
 const REVEAL_SECONDS = 86_400;
 
+export const MARKET_ID = new PublicKey((marketIdl as any).address);
+const listingPda = (mint: PublicKey) => PublicKey.findProgramAddressSync([Buffer.from("listing"), mint.toBuffer()], MARKET_ID)[0];
+const vaultOf = (mint: PublicKey) => getAssociatedTokenAddressSync(mint, listingPda(mint), true, TOKEN_2022_PROGRAM_ID);
+const MARKET_ERRORS: Record<string, string> = { AccountNotInitialized: "Этого объявления уже нет: питомца купили или сняли с продажи" };
+for (const e of (marketIdl as any).errors ?? []) MARKET_ERRORS[e.name] = e.msg;
+
 const ERRORS: Record<string, string> = {};
 for (const e of (idl as any).errors ?? []) ERRORS[e.name] = e.msg;
 
 const BUSY = "Публичный сервер Solana devnet сейчас перегружен и просит подождать. Питомцы и токены в порядке, они хранятся в блокчейне";
 
 export function humanError(e: any, extra: Record<string, string> = {}): Error {
-  const code = e?.error?.errorCode?.code;
-  if (code && (extra[code] ?? ERRORS[code])) return new Error(extra[code] ?? ERRORS[code]);
   const msg = String(e?.message ?? e);
+  // свои транзакции игра отправляет сама, тогда название ошибки программы есть только в логах
+  const code = e?.error?.errorCode?.code ?? `${msg}\n${(e?.logs ?? []).join("\n")}`.match(/Error Code: (\w+)/)?.[1];
+  if (code && (extra[code] ?? ERRORS[code])) return new Error(extra[code] ?? ERRORS[code]);
   if (msg.includes("User rejected")) return new Error("Транзакция отменена в кошельке");
   if (msg.includes("no record of prior credit"))
     return new Error("На кошельке нет devnet SOL — пополните на faucet.solana.com");
@@ -104,9 +114,10 @@ export const toPet = (key: PublicKey, a: any, tokenAccount?: string): Pet => ({
   form: a.form,
 });
 
-export class ChainBackend implements Backend, PvpApi {
+export class ChainBackend implements Backend, PvpApi, MarketApi {
   kind = "chain" as const;
   program: Program<Glimmo>;
+  market: Program<GlimmoMarket>;
   conn: Connection;
   owner: PublicKey;
 
@@ -123,6 +134,7 @@ export class ChainBackend implements Backend, PvpApi {
     this.conn = connection();
     const provider = new AnchorProvider(this.conn, wallet, { commitment: "confirmed" });
     this.program = new Program<Glimmo>(idl as any, provider);
+    this.market = new Program<GlimmoMarket>(marketIdl as any, provider);
     this.owner = wallet.publicKey;
     this.pendKey = `glimmo-pending-${PROGRAM_ID.toBase58().slice(0, 6)}-${this.owner.toBase58()}`;
     try {
@@ -201,11 +213,11 @@ export class ChainBackend implements Backend, PvpApi {
     }
   }
 
-  private async run(f: () => Promise<string>): Promise<TxResult> {
+  private async run(f: () => Promise<string>, errors?: Record<string, string>): Promise<TxResult> {
     try {
       return { sig: await f() };
     } catch (e) {
-      throw humanError(e);
+      throw humanError(e, errors);
     }
   }
 
@@ -475,6 +487,71 @@ export class ChainBackend implements Backend, PvpApi {
       const ixs = giftIxs(new PublicKey(pet.mint), this.owner, dest, this.petAccs(pet).petToken);
       return this.send({ transaction: async () => new Transaction().add(...ixs) }, note);
     });
+  }
+
+  // ---------- рынок ----------
+  private hasMarket = false;
+  async marketReady(): Promise<boolean> {
+    // программа из сети не исчезает, второй раз не спрашиваем
+    this.hasMarket ||= !!(await this.conn.getAccountInfo(MARKET_ID).catch((e) => Promise.reject(humanError(e))));
+    return this.hasMarket;
+  }
+
+  /** Объявления. Пока питомцев немного, проверяем адрес объявления каждого: тяжёлые списки публичный сервер режет. */
+  async listings(): Promise<Listing[]> {
+    try {
+      const total = (await this.program.account.config.fetch(CONFIG)).totalPets.toNumber();
+      let found: any[];
+      if (total > 400) found = (await this.market.account.listing.all()).map((x) => x.account);
+      else {
+        const keys = Array.from({ length: total }, (_, id) => listingPda(petMintPda(id)));
+        const parts: PublicKey[][] = [];
+        for (let i = 0; i < keys.length; i += 100) parts.push(keys.slice(i, i + 100));
+        const accs = (await Promise.all(parts.map((p) => this.conn.getMultipleAccountsInfo(p)))).flat();
+        found = accs.flatMap((a) => (a && a.owner.equals(MARKET_ID) ? [this.market.coder.accounts.decode("listing", a.data)] : []));
+      }
+      const keys = found.map((l) => petPda(l.mint));
+      const pets = keys.length ? await this.program.account.pet.fetchMultiple(keys) : [];
+      return found.flatMap((l, i) => {
+        const p = pets[i];
+        if (!p) return [];
+        const seller = l.seller.toBase58();
+        return [{ mint: l.mint.toBase58(), seller, price: l.price.toNumber(), createdAt: l.createdAt.toNumber(), mine: l.seller.equals(this.owner), pet: { ...toPet(keys[i], p), owner: seller } }];
+      });
+    } catch (e) {
+      throw humanError(e);
+    }
+  }
+  private marketAccs(mint: PublicKey) {
+    return { mint, listing: listingPda(mint), vault: vaultOf(mint), tokenProgram: TOKEN_2022_PROGRAM_ID };
+  }
+
+  sell(pet: Pet, price: number) {
+    const mint = new PublicKey(pet.mint);
+    return this.run(
+      () => this.send(this.market.methods.list(new BN(price)).accountsPartial({ ...this.marketAccs(mint), seller: this.owner, pet: petPda(mint), sellerToken: this.petAccs(pet).petToken })),
+      MARKET_ERRORS
+    );
+  }
+  /** В транзакции стоит цена, которую видел игрок: если продавец её поменял, покупка не пройдёт. */
+  async buy(l: Listing): Promise<TxResult> {
+    const mint = new PublicKey(l.mint);
+    const r = await this.run(
+      () => this.send(this.market.methods.buy(new BN(l.price)).accountsPartial({ ...this.marketAccs(mint), buyer: this.owner, seller: new PublicKey(l.seller), buyerToken: petAta(mint, this.owner) })),
+      MARKET_ERRORS
+    );
+    return { ...r, newPetKey: l.pet.key };
+  }
+  setPrice(l: Listing, price: number) {
+    return this.run(() => this.send(this.market.methods.setPrice(new BN(price)).accountsPartial({ seller: this.owner, listing: listingPda(new PublicKey(l.mint)) })), MARKET_ERRORS);
+  }
+  async unlist(l: Listing): Promise<TxResult> {
+    const mint = new PublicKey(l.mint);
+    const r = await this.run(
+      () => this.send(this.market.methods.cancel().accountsPartial({ ...this.marketAccs(mint), seller: this.owner, sellerToken: petAta(mint, this.owner) })),
+      MARKET_ERRORS
+    );
+    return { ...r, newPetKey: l.pet.key };
   }
 
   // ---------- PvP ----------

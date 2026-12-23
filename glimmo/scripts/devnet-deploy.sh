@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Деплой программ Glimmo в devnet без ручных шагов (его запускает GitHub Actions, см. .github/workflows/glimmo-devnet.yml).
-# PROGRAM=glimmo (игра, по умолчанию) или PROGRAM=glimmo_social (друзья и чат).
+# PROGRAM=glimmo (игра, по умолчанию), PROGRAM=glimmo_social (друзья и чат) или PROGRAM=glimmo_market (рынок).
 #  1. Берёт ключ деплоера (scripts/deploy-keys.sh) или создаёт новый и набирает devnet SOL через airdrop.
 #  2. Если программы по адресу из declare_id в devnet нет, создаёт новый адрес и прописывает его
 #     в программу, Anchor.toml и IDL сайта. Если есть и наш ключ — её upgrade authority, обновляет код.
@@ -25,7 +25,20 @@ echo "Деплоер: $ME"
 note() { echo "$1"; [ -n "${GITHUB_STEP_SUMMARY:-}" ] && echo "$1" >> "$GITHUB_STEP_SUMMARY" || true; }
 
 OLD="$(grep -oP 'declare_id!\("\K[^"]+' "$LIB")"
-authority_of() { solana program show "$1" --output json 2>/dev/null | grep -oP '"authority":\s*"\K[^"]+' || true; }
+# Пусто — программы нет. Сбой сети за это не принимаем, иначе вместо обновления появился бы новый адрес
+authority_of() {
+  local out
+  for _ in 1 2 3 4 5; do
+    if out="$(solana program show "$1" --output json 2>&1)"; then
+      grep -oP '"authority":\s*"\K[^"]+' <<<"$out" || echo none
+      return 0
+    fi
+    grep -q "Unable to find the account" <<<"$out" && return 0
+    sleep "${RETRY_SLEEP:-10}"
+  done
+  echo "::error::Devnet не ответил, есть ли программа $1: $out" >&2
+  return 1
+}
 
 AUTH="$(authority_of "$OLD")"
 if [ -z "$AUTH" ]; then

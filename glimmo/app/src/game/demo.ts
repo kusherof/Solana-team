@@ -29,6 +29,7 @@ import {
   nameOk,
   now,
   randomBytes,
+  rarityScore,
   related,
   stageOf,
   touchCare,
@@ -36,12 +37,15 @@ import {
 } from "./model";
 
 import { eloDelta, makeFighter } from "./battle";
+import type { Listing, MarketApi } from "./market";
 import { DuelInfo, DuelSide, FighterRecord, NEW_RECORD, PvpApi, duelExpired, loadPlan, randomPlan, randomSalt, replayDuel, savePlan } from "./pvp";
 
 const KEY = "glimmo-demo-v2";
 const ME = "you";
 /** Соперники-призраки в демо раскрывают ходы сразу и ждут вас 2 минуты. */
 const DEMO_REVEAL = 120;
+/** Через сколько секунд сосед покупает вашего питомца на рынке. */
+const DEMO_SALE = 20;
 
 export const DEMO_PARAMS: Params = {
   eggPrice: 50_000_000,
@@ -123,9 +127,9 @@ function npcPets(): Pet[] {
   });
 }
 
-export class DemoBackend implements Backend, PvpApi {
+export class DemoBackend implements Backend, PvpApi, MarketApi {
   kind = "demo" as const;
-  private s: Saved & { npcs?: Pet[]; duels?: DuelInfo[]; records?: Record<string, FighterRecord> };
+  private s: Saved & { npcs?: Pet[]; duels?: DuelInfo[]; records?: Record<string, FighterRecord>; market?: Listing[] };
 
   constructor() {
     let saved: any = null;
@@ -173,7 +177,7 @@ export class DemoBackend implements Backend, PvpApi {
 
   async load(): Promise<GameState> {
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    const { npcs, duels, records, ...rest } = structuredClone(this.s);
+    const { npcs, duels, records, market, ...rest } = structuredClone(this.s);
     return { ...rest, params: DEMO_PARAMS };
   }
 
@@ -326,6 +330,70 @@ export class DemoBackend implements Backend, PvpApi {
     this.s.pets = this.s.pets.filter((x) => x.key !== p.key);
     this.save();
     return { sig };
+  }
+
+  // ---------- рынок: соседи продают своих питомцев и покупают ваших ----------
+  async marketReady() {
+    return true;
+  }
+  async listings(): Promise<Listing[]> {
+    const t = now();
+    let m = this.s.market ?? [];
+    // сосед покупает вашего питомца через несколько секунд, если цена не заоблачная
+    const sold = m.filter((l) => l.mine && t - l.createdAt >= DEMO_SALE && l.price <= 1e9);
+    for (const l of sold) this.s.sol = +(this.s.sol + l.price / 1e9).toFixed(4);
+    m = m.filter((l) => !sold.includes(l));
+    for (let i = m.filter((l) => !l.mine).length; i < 6; i++) {
+      const pet = basePet(1000 + Math.floor(Math.random() * 9000), NPC_NAMES[Math.floor(Math.random() * NPC_NAMES.length)], randomBytes(32), t);
+      pet.level = 1 + Math.floor(Math.random() * 9);
+      if (pet.level >= DEMO_PARAMS.adultLevel) pet.form = 1 + Math.floor(Math.random() * 3);
+      pet.owner = fakeKey();
+      const price = Math.round((0.04 + pet.level * 0.02 + rarityScore(pet.dna) * 0.01) * 100) * 1e7;
+      m.push({ mint: pet.mint, seller: pet.owner, price, createdAt: t - i * 600, mine: false, pet });
+    }
+    this.s.market = m;
+    this.save();
+    return structuredClone(m);
+  }
+  private listing(l: Listing, mine: boolean): Listing {
+    const x = this.s.market?.find((y) => y.mint === l.mint && y.mine === mine);
+    if (!x) throw new Error("Этого объявления уже нет: питомца купили или сняли с продажи");
+    return x;
+  }
+  async sell(pet: Pet, price: number): Promise<TxResult> {
+    const p = this.fresh(pet);
+    if (!p.hatched) throw new Error("Яйцо продать нельзя, сначала вылупите питомца");
+    const sig = await this.tx();
+    this.s.pets = this.s.pets.filter((x) => x.key !== p.key);
+    this.s.market = [{ mint: p.mint, seller: ME, price, createdAt: now(), mine: true, pet: p }, ...(this.s.market ?? [])];
+    this.save();
+    return { sig };
+  }
+  async buy(l: Listing): Promise<TxResult> {
+    const x = this.listing(l, false);
+    if (this.s.sol < x.price / 1e9) throw new Error("Недостаточно SOL");
+    const sig = await this.tx();
+    this.s.sol = +(this.s.sol - x.price / 1e9).toFixed(4);
+    this.s.market = this.s.market!.filter((y) => y !== x);
+    this.s.pets.push({ ...withDecay(x.pet, DEMO_PARAMS), satiety: 70, mood: 75, lastTick: now(), owner: undefined });
+    this.save();
+    return { sig, newPetKey: x.pet.key };
+  }
+  async setPrice(l: Listing, price: number): Promise<TxResult> {
+    const x = this.listing(l, true);
+    const sig = await this.tx();
+    x.price = price;
+    x.createdAt = now();
+    this.save();
+    return { sig };
+  }
+  async unlist(l: Listing): Promise<TxResult> {
+    const x = this.listing(l, true);
+    const sig = await this.tx();
+    this.s.market = this.s.market!.filter((y) => y !== x);
+    this.s.pets.push(x.pet);
+    this.save();
+    return { sig, newPetKey: x.pet.key };
   }
 
   // ---------- PvP с «призраками» ----------
