@@ -10,6 +10,7 @@ import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { Emote, Pet3D, buildPet3D } from "./pet3d";
 import { Outfit } from "./extras";
 import { Governor, Pace, fitRatio, resting } from "./perf";
+import { Paths, Point } from "./route";
 import { Settings, onSettings, settings } from "./settings";
 import { envFor, resizeShadow, warmUp } from "./studio";
 import { IslandLife, LifeEvents, Weather } from "./life";
@@ -28,7 +29,14 @@ export type WorldEvents = LifeEvents & {
   onNear: (n: Near) => void;
   onAct: (n: NonNullable<Near>) => void;
   onReady: () => void;
+  /** дошли до метки с карты; up — цель выше, дальше нужно прыгать */
+  onArrive: (t: Target, up: boolean) => void;
 };
+/** Место на карте: куда можно дойти или перенестись. */
+export type Place = { id: string; kind: NearKind | "zone" | "ball"; label: string; x: number; z: number; /** куда на самом деле идти: середина озера или вершина островов не подойдут */ to: Point };
+export type Target = { x: number; z: number; label: string; icon: string; /** цель выше земли: добежать можно только до via */ y?: number; via?: Point };
+/** Удобное место для прихода в каждую зону. */
+const ENTRY: Record<ZoneId, [number, number]> = { plaza: [2, 19], forest: [-46, -14], crystal: [44, -40], lake: [32, 27], sakura: [-34, 38], sky: [8, -60], beach: [4, 84] };
 export type Pose = { x: number; y: number; z: number; yaw: number; speed: number; air: boolean };
 type Unit = {
   id: string;
@@ -134,8 +142,16 @@ export class World3D {
   /** прыжок засчитывается и чуть раньше касания земли, и сразу после края */
   private jumpAsked = -9;
   private leftGround = -9;
-  private goal: { x: number; z: number; stuck: number } | null = null;
+  private goal: { x: number; z: number; stuck: number; far?: boolean; best?: number } | null = null;
   private marker!: THREE.Mesh;
+  /** метка с карты: столб света в мире и стрелка на экране */
+  private target: Target | null = null;
+  private beacon!: THREE.Mesh;
+  private arrow!: HTMLDivElement;
+  private paths: Paths | null = null;
+  /** точки пути, которые остались после текущей goal */
+  private route: Point[] = [];
+  private tries = 0;
   private yawV = 0;
   private distTo2 = 7;
   private camD = 7;
@@ -358,7 +374,24 @@ export class World3D {
     r.rotateX(-Math.PI / 2);
     this.marker = new THREE.Mesh(r, new THREE.MeshBasicMaterial({ color: 0xfff2c0, transparent: true, depthWrite: false }));
     this.marker.visible = false;
-    this.scene.add(this.puffs, this.marker);
+    // столб света над меткой: внизу ярче, вверху растворяется; источника света нет, поэтому нагрузки почти не даёт
+    const bg = new THREE.CylinderGeometry(0.55, 0.55, 26, 20, 1, true);
+    bg.translate(0, 13, 0);
+    const at = bg.getAttribute("position");
+    const cs = new Float32Array(at.count * 4);
+    for (let i = 0; i < at.count; i++) {
+      const k = Math.max(0, 1 - at.getY(i) / 26);
+      cs.set([1, 0.5 + 0.3 * k, 0.35, k * k], i * 4);
+    }
+    bg.setAttribute("color", new THREE.BufferAttribute(cs, 4));
+    this.beacon = new THREE.Mesh(bg, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.7, depthWrite: false, side: THREE.DoubleSide, fog: false }));
+    this.beacon.visible = false;
+    this.arrow = document.createElement("div");
+    this.arrow.className = "w-target";
+    this.arrow.hidden = true;
+    this.arrow.append(document.createElement("i"), document.createElement("span"));
+    this.overlay.append(this.arrow);
+    this.scene.add(this.puffs, this.marker, this.beacon);
   }
   private puff(x: number, y: number, z: number, n: number, power: number) {
     const sea = (this.ter.at(x, z) < -0.05 || Math.hypot(x, z) > 120) && y < 0.5;
@@ -1120,14 +1153,134 @@ export class World3D {
   raceSpot = () => this.life.target();
   relicSpots = () => this.relics.map((r) => ({ id: r.id, x: r.x, z: r.z }));
   cameraYaw = () => this.yaw;
+
+  /* ---------- метка и путь с карты ---------- */
+  places(): Place[] {
+    const b = this.life.pitch;
+    return [
+      ...ZONES.map((z) => ({ id: z.id as string, kind: "zone" as const, label: z.name, x: z.x + (z.id === "lake" ? 7 : 0), z: z.z + (z.id === "lake" ? 5 : z.id === "sky" ? 11 : 0), to: { x: ENTRY[z.id][0], z: ENTRY[z.id][1] } })),
+      ...this.spots.map(({ id, kind, label, x, z }) => ({ id, kind, label, x, z, to: { x, z } })),
+      { id: "ball", kind: "ball" as const, ...b, to: { x: b.x - 2.4, z: b.z } },
+    ];
+  }
+  private pathMap() {
+    return (this.paths ??= new Paths(
+      (x, z) => (Math.hypot(x, z) < 12.5 ? Math.max(this.ter.at(x, z), 3.05) : this.ter.at(x, z)),
+      (x, z, y) => !this.blocked(x, z, y, 0.5),
+    ));
+  }
+  reachable = (x: number, z: number) => this.pathMap().reachable({ x, z });
+  /** Остаток пути, начиная с питомца. */
+  way(): Point[] {
+    return this.goal?.far ? [{ x: this.me.pose.x, z: this.me.pose.z }, this.goal, ...this.route] : [];
+  }
+  get chestY() {
+    return this.spots.find((s) => s.kind === "chest")?.y;
+  }
+  get aim() {
+    return this.target;
+  }
+  /** Ставит метку. go — питомец сразу бежит к ней сам. false — дороги нет. */
+  setTarget(t: Target | null, go = false): boolean {
+    this.target = t;
+    this.route = [];
+    if (this.goal) this.goal = null;
+    this.beacon.visible = !!t;
+    this.arrow.hidden = !t;
+    if (!t) return true;
+    this.arrow.firstElementChild!.textContent = t.icon;
+    this.beacon.position.set(t.x, Math.max(0, this.ground(t.x, t.z, 0)) - 0.2, t.z);
+    this.tries = 0;
+    return !go || this.runTo(t.via ?? t);
+  }
+  private runTo(t: Point): boolean {
+    this.life.stopRace();
+    this.life.stopFishing();
+    // причал узкий: по нему идём строго по доскам, от берега к краю или обратно
+    const pier = this.decks.filter((d) => d.y < 1.5).sort((a, b) => this.ter.at(b.x, b.z) - this.ter.at(a.x, a.z));
+    const onPier = (p: Point) => this.ter.at(p.x, p.z) < 0 && pier.some((d) => Math.hypot(p.x - d.x, p.z - d.z) < d.r + 0.2);
+    const shore = pier[0];
+    const along = pier.map(({ x, z }) => ({ x, z })).sort((a, b) => Math.hypot(a.x - shore.x, a.z - shore.z) - Math.hypot(b.x - shore.x, b.z - shore.z));
+    const here = this.me.pose;
+    const off = onPier(here);
+    const on = onPier(t);
+    let way: Point[] | null;
+    if (off && on) way = [{ x: t.x, z: t.z }];
+    else {
+      way = this.pathMap().find(off ? shore : here, on ? shore : t);
+      const back = (p: Point) => Math.hypot(p.x - shore.x, p.z - shore.z);
+      if (way && off) way = [...along.filter((d) => back(d) < back(here)).reverse(), ...way];
+      if (way && on) way = [...way, ...along.filter((d) => back(d) < back(t)), { x: t.x, z: t.z }];
+    }
+    if (!way?.length) return false;
+    this.route = way;
+    this.nextLeg();
+    return true;
+  }
+  private nextLeg() {
+    const q = this.route.shift();
+    this.goal = q ? { x: q.x, z: q.z, stuck: 0, far: true } : null;
+    // цель у стены или за прилавком: ближе не подойти, значит, пришли
+    const t = this.target;
+    if (!q && t?.via) this.ev.onArrive(t, true);
+    else if (!q && t && Math.hypot(t.x - this.me.pose.x, t.z - this.me.pose.z) < 7) this.arrive(t);
+  }
+  private arrive(t: Target) {
+    this.setTarget(null);
+    this.ev.onArrive(t, false);
+  }
+  /** Дошли до метки? Заодно двигаем столб света и стрелку. */
+  private aimStep(T: number, W: number, H: number) {
+    const t = this.target;
+    if (!t) return;
+    const p = this.me.pose;
+    const d = Math.hypot(t.x - p.x, t.z - p.z);
+    if (d < 2.6 && (t.y === undefined || Math.abs(p.y - t.y) < 2)) return this.arrive(t);
+    const k = 1 + Math.sin(T * 2.4) * 0.12;
+    this.beacon.scale.set(k, 1, k);
+    // вблизи столб бледнеет, чтобы не закрывать саму цель
+    (this.beacon.material as THREE.MeshBasicMaterial).opacity = 0.7 * Math.min(1, Math.max(0.15, (d - 2) / 14));
+    const v = new THREE.Vector3(t.x, (t.y ?? this.beacon.position.y) + 2.4, t.z).project(this.camera);
+    const behind = v.z > 1;
+    let x = behind ? -v.x : v.x;
+    let y = behind ? -v.y : v.y;
+    // держим стрелку в средней части экрана, где нет кнопок
+    const lx = Math.max(0.3, 1 - 340 / W);
+    const m = Math.max(Math.abs(x) / lx, Math.abs(y) / 0.42);
+    if (behind || m > 1) (x /= Math.max(m, 0.001)), (y /= Math.max(m, 0.001));
+    this.arrow.style.transform = `translate(${(((x + 1) / 2) * W).toFixed(1)}px, ${(((1 - y) / 2) * H).toFixed(1)}px) translate(-50%, -50%)`;
+    const text = `${Math.round(d)} м`;
+    const s = this.arrow.lastElementChild!;
+    if (s.textContent !== text) s.textContent = text;
+  }
+  /** Перенос к занятию: рядом с ним, лицом к нему. */
+  teleportTo(q: Point) {
+    const at = this.pathMap().find(this.me.pose, q)?.slice(-2)[0] ?? q;
+    this.jumpTo(Math.hypot(at.x - q.x, at.z - q.z) < 8 ? at : q, q);
+  }
+  private jumpTo(at: Point, face: Point) {
+    this.life.stopRace();
+    this.life.stopFishing();
+    const p = this.me.pose;
+    this.poof(p.x, p.y + 0.6, p.z, 0x5ef2ff);
+    [p.x, p.z] = [at.x, at.z];
+    p.y = this.ground(p.x, p.z, 1) + 1;
+    this.vx = this.vy = this.vz = 0;
+    this.goal = null;
+    this.route = [];
+    if (Math.hypot(face.x - p.x, face.z - p.z) > 0.3) p.yaw = Math.atan2(face.x - p.x, face.z - p.z);
+    this.yaw = p.yaw + Math.PI;
+    this.snap = true;
+    this.poof(p.x, p.y, p.z, 0x5ef2ff);
+  }
   teleport(id: ZoneId) {
+    this.route = [];
     const z = ZONES.find((k) => k.id === id)!;
     // срезать забег по карте нельзя
     this.life.stopRace();
     const p = this.me.pose;
     this.poof(p.x, p.y + 0.6, p.z, 0x5ef2ff);
-    const spot: Record<ZoneId, [number, number]> = { plaza: [SPAWN.x, SPAWN.z], forest: [-46, -14], crystal: [44, -40], lake: [32, 27], sakura: [-34, 38], sky: [8, -60], beach: [4, 84] };
-    [p.x, p.z] = spot[id];
+    [p.x, p.z] = ENTRY[id];
     p.y = this.ground(p.x, p.z, 0) + 1;
     this.vx = this.vy = this.vz = 0;
     this.goal = null;
@@ -1342,6 +1495,7 @@ export class World3D {
       const h = this.ground(x, z, o.y + d.y * s + 0.3);
       if (o.y + d.y * s > h) continue;
       if (h < -0.3) return;
+      this.route = [];
       this.goal = { x, z, stuck: 0 };
       this.marker.position.set(x, h + 0.08, z);
       return;
@@ -1420,17 +1574,25 @@ export class World3D {
       const gx = this.goal.x - p.x;
       const gz = this.goal.z - p.z;
       const gd = Math.hypot(gx, gz);
-      if (Math.hypot(this.vx, this.vz) < 0.6) this.goal.stuck += dt;
-      if (gd < 0.35 || this.goal.stuck > 0.8) this.goal = null;
+      // стоит на месте или кружит и не приближается
+      if (Math.hypot(this.vx, this.vz) < 0.6 || (this.goal.far && gd > (this.goal.best ?? 1e9) - 0.02)) this.goal.stuck += dt;
+      else this.goal.stuck = Math.max(0, this.goal.stuck - dt);
+      this.goal.best = Math.min(this.goal.best ?? 1e9, gd);
+      if (this.goal.far && gd < (this.route.length ? 1 : 0.6)) this.nextLeg();
+      else if (this.goal.far && this.goal.stuck > 0.6) {
+        // зацепились: перепрыгиваем и ищем дорогу заново с этого места
+        if (this.target && this.tries++ < 4 && this.runTo(this.target.via ?? this.target)) this.jump();
+        else (this.goal = null), (this.route = []);
+      } else if (gd < 0.35 || this.goal.stuck > 0.8) this.goal = null;
       else {
         auto = Math.atan2(gx, gz);
-        iy = Math.min(1, 0.35 + gd * 0.5);
+        iy = this.route.length ? 1 : Math.min(1, 0.35 + gd * 0.5);
         ix = 0;
-        run = gd > 7;
+        run = gd > 7 || this.route.length > 0;
       }
     }
     const walking = !!this.goal;
-    this.marker.visible = walking;
+    this.marker.visible = walking && !this.goal?.far;
     if (walking) {
       const k = 1 + Math.sin(T * 6) * 0.12;
       this.marker.scale.set(k, 1, k);
@@ -1457,15 +1619,15 @@ export class World3D {
       const nx = p.x + this.vx * wade * dt;
       const nz = p.z + this.vz * wade * dt;
       const g0 = this.ground(nx, nz, p.y);
-      // слишком крутой склон и глубокое море не пускают
+      // слишком крутой склон и глубокая вода не пускают, а по причалу над ней ходить можно
       const steep = g0 - p.y > Math.max(0.12, v0 * dt * 1.9) && this.grounded;
-      if (!steep && this.ter.at(nx, nz) > -1.5 && Math.hypot(nx, nz) < SIZE / 2 - 6) {
+      if (!steep && g0 > -1.5 && Math.hypot(nx, nz) < SIZE / 2 - 6) {
         p.x = nx;
         p.z = nz;
       } else {
         // скользим вдоль препятствия
         for (const [ax, az] of [[nx, p.z], [p.x, nz]]) {
-          if (this.ground(ax, az, p.y) - p.y < Math.max(0.12, v0 * dt * 1.9) && this.ter.at(ax, az) > -1.5) {
+          if (this.ground(ax, az, p.y) - p.y < Math.max(0.12, v0 * dt * 1.9) && this.ground(ax, az, p.y) > -1.5) {
             p.x = ax;
             p.z = az;
             break;
@@ -1535,6 +1697,11 @@ export class World3D {
     const tz = p.z;
     // при беге камера сама плавно заходит за спину
     if (len > 0.3 && !walking && T - this.lastDrag > 1.2 && !this.drag) this.yaw += Math.max(-1, Math.min(1, ix)) * -dt * 0.85;
+    // бежит по карте сам: камера плавно держится за спиной, пока её не трогают
+    if (this.goal?.far && T - this.lastDrag > 1.2 && !this.drag) {
+      const d = p.yaw + Math.PI - this.yaw;
+      this.yaw += Math.atan2(Math.sin(d), Math.cos(d)) * (1 - Math.exp(-dt * 1.6));
+    }
     if (!this.paused) this.yaw += (K("KeyQ", "") - K("KeyR", "")) * dt * 2.2 * this.ctl.sens;
     this.lookStep(dt);
     // отпустили палец на ходу: камера доезжает по инерции
@@ -1638,6 +1805,7 @@ export class World3D {
       if (showB) u.bubble.style.transform = `translate(${px.toFixed(1)}px, ${(py - (u.kind === "me" ? 2 : 24) * sc).toFixed(1)}px) translate(-50%, -100%) scale(${sc.toFixed(2)})`;
     }
 
+    this.aimStep(T, W, H);
     this.runFx(dt);
     this.pickups(T);
     this.sfxPoof = this.sfxPoof.filter((o) => {
