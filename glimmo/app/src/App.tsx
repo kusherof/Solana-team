@@ -48,6 +48,9 @@ import Arena, { DuelOutcome } from "./components/Arena";
 import type { Ally, TeamOutcome } from "./components/TeamBattle";
 import Friends from "./components/Friends";
 import Gift from "./components/Gift";
+import Modal from "./components/Modal";
+import Market from "./components/Market";
+import type { MarketApi } from "./game/market";
 import { ChainSocial, DemoSocial, Friend, SocialApi, giftNote } from "./game/social";
 import { CopyButton, DevnetGuide, FaucetButton, IS_MOBILE, Journey, TokensCard, solNeed } from "./components/DevnetGuide";
 import { Pet3DView, has3D, use3D } from "./components/Pet3D";
@@ -175,6 +178,9 @@ export default function App() {
   /** окно подарка: кого и кому дарим */
   const [gifting, setGifting] = useState<{ pet: string | null; to?: string } | null>(null);
   const [gifts, setGifts] = useState(0);
+  const [shopTab, setShopTab] = useState<"shop" | "market">("shop");
+  /** питомец, для которого открыто окно продажи; пустая строка — выбрать в окне */
+  const [selling, setSelling] = useState<string | null>(null);
   const [viewing, setViewing] = useState<Pet | null>(null);
   const [is3D, set3D] = use3D();
   const [r3d, setR3d] = useState<{ kind: Reaction; key: number } | null>(null);
@@ -915,6 +921,45 @@ export default function App() {
         />
       )}
       {view !== "title" && state && params && view === "shop" && (
+        <div className="view shop-tabs">
+          <div className="filters" role="tablist" aria-label="Магазин и рынок">
+            <button role="tab" aria-selected={shopTab === "shop"} className={shopTab === "shop" ? "on" : ""} onClick={() => setShopTab("shop")}>
+              🥚 Лавка
+            </button>
+            <button role="tab" aria-selected={shopTab === "market"} className={shopTab === "market" ? "on" : ""} onClick={() => setShopTab("market")}>
+              🏷️ Рынок питомцев
+            </button>
+          </div>
+        </div>
+      )}
+      {view !== "title" && state && params && view === "shop" && shopTab === "market" && (
+        <Market
+          key={who}
+          api={backend as unknown as MarketApi}
+          chain={mode === "chain"}
+          pets={pets}
+          params={params}
+          outfits={ex.outfits}
+          sol={state.sol}
+          busy={busy !== null}
+          act={act}
+          selling={selling}
+          onSelling={setSelling}
+          onView={setViewing}
+          onDemo={() => setMode("demo")}
+          onSold={(l) => {
+            sfx.coin();
+            toast("💰", "Питомец продан!", `${l.pet.name}: +${l.price / 1e9} SOL`);
+            pushLog(`Продан ${l.pet.name} · +${l.price / 1e9} SOL`, true);
+            refresh(true);
+          }}
+          onBought={(l) => {
+            sfx.chest();
+            toast("🎉", "Питомец ваш!", `${l.pet.name} ждёт вас дома`);
+          }}
+        />
+      )}
+      {view !== "title" && state && params && view === "shop" && shopTab === "shop" && (
         <ShopView
           pet={pet && pet.hatched ? pet : pets.find((p) => p.hatched) ?? null}
           params={params}
@@ -1020,6 +1065,19 @@ export default function App() {
                     {pet.hatched && (
                       <button className="badge badge-btn" disabled={!!busy} onClick={() => setGifting({ pet: pet.key })}>
                         🎁 Подарить
+                      </button>
+                    )}
+                    {pet.hatched && (
+                      <button
+                        className="badge badge-btn"
+                        disabled={!!busy}
+                        onClick={() => {
+                          setShopTab("market");
+                          setSelling(pet.key);
+                          go("shop");
+                        }}
+                      >
+                        🏷️ Продать
                       </button>
                     )}
                     <span className={`badge stage-${stage}`}>{STAGE_NAMES[stage]}</span>
@@ -1590,21 +1648,6 @@ function Leaderboard({ board, mine, outfits, onPick }: { board: Pet[]; mine: Set
   );
 }
 
-function Modal({ onClose, wide, label, children }: { onClose: () => void; wide?: boolean; label: string; children: React.ReactNode }) {
-  useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", k);
-    return () => window.removeEventListener("keydown", k);
-  }, [onClose]);
-  return (
-    <div className="modal-back" onClick={onClose}>
-      <div className={`modal ${wide ? "modal-wide" : ""}`} role="dialog" aria-modal="true" aria-label={label} onClick={(e) => e.stopPropagation()}>
-        {children}
-      </div>
-    </div>
-  );
-}
-
 function NameModal({ title, text, cta, initial, onClose, onSubmit }: { title: string; text: string; cta: string; initial?: string; onClose: () => void; onSubmit: (n: string) => void }) {
   const [name, setName] = useState(initial ?? randomName());
   const clean = name.trim();
@@ -1838,6 +1881,9 @@ function HelpModal({ onClose }: { onClose: () => void }) {
         </li>
         <li>
           <b>Подарки.</b> Питомца можно подарить другу кнопкой 🎁 дома или в чате. NFT переходит к новому хозяину навсегда, уровень и опыт сохраняются.
+        </li>
+        <li>
+          <b>Рынок.</b> В «Магазине» можно продать питомца за SOL или купить чужого. До продажи питомца хранит программа glimmo_market, обмен проходит одной транзакцией, комиссии игры нет.
         </li>
         <li>
           <b>3D.</b> Питомца можно рассмотреть: кнопка 🔍, вращение пальцем, приближение щипком или колесом.

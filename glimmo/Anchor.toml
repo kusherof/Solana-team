@@ -10,10 +10,12 @@ skip-lint = false
 [programs.localnet]
 glimmo = "38MLUSPvhevr8aKPJi5UEBiuvLB7RYazGoPm8tazpa1t"
 glimmo_social = "6JdhjwtkpvVjfQaUE86QWrsfb1nGZvboJUv38CgdguP2"
+glimmo_market = "BsK1UsgdSuRGryk8shFHY5QbconsGHFmgBUyyp1NbVef"
 
 [programs.devnet]
 glimmo = "38MLUSPvhevr8aKPJi5UEBiuvLB7RYazGoPm8tazpa1t"
 glimmo_social = "6JdhjwtkpvVjfQaUE86QWrsfb1nGZvboJUv38CgdguP2"
+glimmo_market = "BsK1UsgdSuRGryk8shFHY5QbconsGHFmgBUyyp1NbVef"
 
 [provider]
 cluster = "localnet"
