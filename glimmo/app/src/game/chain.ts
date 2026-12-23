@@ -195,15 +195,39 @@ export class ChainBackend implements Backend, PvpApi {
     }
   }
 
+  /**
+   * NFT питомцев в этом кошельке. Поиск по владельцу публичные серверы часто закрывают или режут,
+   * поэтому, пока питомцев в игре немного, просто смотрим счёт кошелька для каждого из них.
+   */
+  private async held(total: number): Promise<{ acc: string; mint: PublicKey }[]> {
+    if (total > 400) {
+      const tokens = await this.conn.getParsedTokenAccountsByOwner(this.owner, { programId: TOKEN_2022_PROGRAM_ID });
+      return tokens.value
+        .map((t) => ({ acc: t.pubkey.toBase58(), info: t.account.data.parsed.info }))
+        .filter(({ info }) => info.tokenAmount.amount === "1" && info.tokenAmount.decimals === 0)
+        .map(({ acc, info }) => ({ acc, mint: new PublicKey(info.mint) }));
+    }
+    for (let id = this.slots.length; id <= total; id++) {
+      const mint = petMintPda(id);
+      this.slots.push({ mint, ata: petAta(mint, this.owner) });
+    }
+    const parts: PublicKey[][] = [];
+    for (let i = 0; i < this.slots.length; i += 100) parts.push(this.slots.slice(i, i + 100).map((s) => s.ata));
+    const accs = (await Promise.all(parts.map((p) => this.conn.getMultipleAccountsInfo(p)))).flat();
+    return this.slots
+      .filter((_, i) => {
+        const a = accs[i];
+        return !!a && a.data.length >= 72 && Buffer.from(a.data).readBigUInt64LE(64) === 1n;
+      })
+      .map((s) => ({ acc: s.ata.toBase58(), mint: s.mint }));
+  }
+  private slots: { mint: PublicKey; ata: PublicKey }[] = [];
+
   async load(): Promise<GameState> {
     // Всё, что можно, спрашиваем одним запросом: публичный сервер считает именно их число
-    const [[info, playerAcc, foodAcc, me, clock], tokens] = await Promise.all([
-      this.conn.getMultipleAccountsInfo([CONFIG, playerPda(this.owner), foodAta(this.owner), this.owner, SYSVAR_CLOCK_PUBKEY]),
-      // все NFT кошелька на Token-2022: ниже проверим, есть ли у них Pet PDA
-      this.conn.getParsedTokenAccountsByOwner(this.owner, { programId: TOKEN_2022_PROGRAM_ID }),
-    ]).catch((e) => {
-      throw humanError(e);
-    });
+    const [info, playerAcc, foodAcc, me, clock] = await this.conn
+      .getMultipleAccountsInfo([CONFIG, playerPda(this.owner), foodAta(this.owner), this.owner, SYSVAR_CLOCK_PUBKEY])
+      .catch((e) => Promise.reject(humanError(e)));
     if (!info) throw new Error("Игра ещё не создана в devnet");
     const cfg = this.program.coder.accounts.decode("config", info.data);
     const p = cfg.params;
@@ -232,10 +256,8 @@ export class ChainBackend implements Backend, PvpApi {
       setClockOffset(Number(d.readBigInt64LE(32)) - Math.floor(Date.now() / 1000));
     }
 
-    const held = tokens.value
-      .map((t) => ({ acc: t.pubkey.toBase58(), info: t.account.data.parsed.info }))
-      .filter(({ info }) => info.tokenAmount.amount === "1" && info.tokenAmount.decimals === 0);
-    const keys = held.map(({ info }) => petPda(new PublicKey(info.mint)));
+    const held = await this.held(cfg.totalPets.toNumber()).catch((e) => Promise.reject(humanError(e)));
+    const keys = held.map(({ mint }) => petPda(mint));
     const accs = keys.length ? await this.program.account.pet.fetchMultiple(keys).catch((e) => Promise.reject(humanError(e))) : [];
     const pets = accs
       .map((a, i) => {
