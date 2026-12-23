@@ -471,7 +471,7 @@ function Island({ me, who, online: wish, ex, mode, api, busy, act, onEvent, onTa
   }, [api]);
   useEffect(() => {
     loadFriends();
-    const i = setInterval(loadFriends, api?.kind === "chain" ? 20000 : 3000);
+    const i = setInterval(() => !document.hidden && loadFriends(), api?.kind === "chain" ? 30000 : 3000);
     return () => clearInterval(i);
   }, [loadFriends, api]);
   const statusOf = (addr?: string) => friends.find((f) => f.addr === addr)?.status;
@@ -552,7 +552,7 @@ function Island({ me, who, online: wish, ex, mode, api, busy, act, onEvent, onTa
     setPmMsgs([]);
     loadPm();
     if (!pm?.startsWith("f:") || tab !== "pm" || !chatOpen) return;
-    const i = setInterval(loadPm, api?.kind === "chain" ? 7000 : 900);
+    const i = setInterval(() => !document.hidden && loadPm(), api?.kind === "chain" ? 7000 : 900);
     return () => clearInterval(i);
   }, [loadPm, pm, tab, chatOpen, api]);
 

@@ -9,7 +9,9 @@ function csp(env: Record<string, string>) {
   const rpc = new URL(env.VITE_RPC_URL || "https://api.devnet.solana.com");
   const local = rpc.hostname === "localhost";
   const relays = env.VITE_RELAY ? env.VITE_RELAY.split(",").map((s) => new URL(s.trim()).origin) : ["wss://broker.emqx.io:8084", "wss://broker.hivemq.com:8884"];
-  const connect = ["'self'", rpc.origin, local ? "ws://localhost:*" : `wss://${rpc.host}`, ...relays, "ws://localhost:*"]; // ws://localhost — связь с кошельком-приложением на Android
+  // запасной сервер для чтения, см. src/game/rpc.ts
+  const spare = env.VITE_RPC_URL ? [] : ["https://solana-devnet.api.onfinality.io"];
+  const connect = ["'self'", rpc.origin, ...spare, local ? "ws://localhost:*" : `wss://${rpc.host}`, ...relays, "ws://localhost:*"]; // ws://localhost — связь с кошельком-приложением на Android
   const policy = [
     "default-src 'self'",
     "script-src 'self'",

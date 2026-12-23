@@ -46,11 +46,9 @@ export default function Pvp({ api, me, pets, params, outfits, food, act, onWatch
 
   useEffect(() => {
     load();
-    const id = setInterval(() => {
-      load();
-      tick((n) => n + 1);
-    }, 4000);
-    return () => clearInterval(id);
+    const id = setInterval(() => !document.hidden && load(), 10000);
+    const clock = setInterval(() => tick((n) => n + 1), 4000);
+    return () => (clearInterval(id), clearInterval(clock));
   }, [load]);
 
   const run = async (label: string, f: () => Promise<TxResult>) => {

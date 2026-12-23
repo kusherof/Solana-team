@@ -4,6 +4,7 @@ import PetSvg from "./PetSvg";
 import { CopyButton } from "./DevnetGuide";
 import { Pet, Params, TxResult, stageOf } from "../game/model";
 import { Friend, MAX_TEXT, Msg, Player, SocialApi, nameOk, shortAddr, textOk } from "../game/social";
+import { humanError } from "../game/chain";
 import { sfx } from "../game/sound";
 import { SECRET_WARN, looksSecret } from "../game/safety";
 
@@ -49,7 +50,7 @@ export default function Friends({ api, missing, params, busy, act, onTeam, onVie
       onFriends(fr);
       setErr(null);
     } catch (e: any) {
-      setErr(e?.message ?? String(e));
+      setErr(api.kind === "chain" ? humanError(e).message : e?.message ?? String(e));
     } finally {
       setLoading(false);
     }
@@ -65,12 +66,12 @@ export default function Friends({ api, missing, params, busy, act, onTeam, onVie
 
   useEffect(() => {
     load();
-    const i = setInterval(load, api?.kind === "chain" ? 12000 : 1500);
+    const i = setInterval(() => !document.hidden && load(), api?.kind === "chain" ? 20000 : 1500);
     return () => clearInterval(i);
   }, [load]);
   useEffect(() => {
     loadChat();
-    const i = setInterval(loadChat, api?.kind === "chain" ? 6000 : 800);
+    const i = setInterval(() => !document.hidden && loadChat(), api?.kind === "chain" ? 6000 : 800);
     return () => clearInterval(i);
   }, [loadChat]);
   useEffect(() => {

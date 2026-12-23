@@ -6,7 +6,7 @@ import { WalletModalProvider } from "@solana/wallet-adapter-react-ui";
 import App from "./App";
 import Guard, { watchUpdates } from "./components/Guard";
 import Gallery from "./components/Gallery";
-import { RPC_URL } from "./game/chain";
+import { RPC_URL } from "./game/rpc";
 import "@solana/wallet-adapter-react-ui/styles.css";
 import "./styles.css";
 
