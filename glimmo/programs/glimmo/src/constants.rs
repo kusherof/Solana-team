@@ -43,6 +43,12 @@ pub const NFT_SYMBOL: &str = "GLIM";
 pub const NFT_URI: &str =
     "https://raw.githubusercontent.com/kusherof/Solana-team/main/glimmo/app/public/nft/glimmo.json";
 
+/// Картинки питомцев: `<вид>-<цвет>-<сияние>.json`, лежат на сайте игры
+/// (см. app/src/game/nftart.ts — там то же правило имён).
+pub const NFT_ART_BASE: &str = "https://kusherof.github.io/Solana-team/nft/";
+/// На сколько цветов делится круг оттенков у картинок NFT.
+pub const NFT_ART_HUES: u16 = 12;
+
 pub const FIGHTER_SEED: &[u8] = b"fighter";
 pub const DUEL_SEED: &[u8] = b"duel";
 pub const ESCROW_SEED: &[u8] = b"escrow";
@@ -50,6 +56,9 @@ pub const ESCROW_SEED: &[u8] = b"escrow";
 pub const START_RATING: u16 = 1000;
 /// Максимальная ставка FOOD в дуэли.
 pub const MAX_STAKE: u64 = 1_000;
+/// Сколько живёт открытый вызов. Позже его нельзя принять, можно только отменить
+/// и забрать ставку: иначе вызов приняли бы, когда автор давно забыл о нём.
+pub const OPEN_DUEL_SECONDS: i64 = 86_400;
 /// Окно раскрытия ходов: от 5 секунд (для тестов) до недели.
 pub const MIN_REVEAL_SECONDS: i64 = 5;
 pub const MAX_REVEAL_SECONDS: i64 = 7 * 86_400;

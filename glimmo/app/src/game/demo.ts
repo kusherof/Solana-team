@@ -36,7 +36,7 @@ import {
 } from "./model";
 
 import { eloDelta, makeFighter } from "./battle";
-import { DuelInfo, DuelSide, FighterRecord, NEW_RECORD, PvpApi, loadPlan, randomPlan, randomSalt, replayDuel, savePlan } from "./pvp";
+import { DuelInfo, DuelSide, FighterRecord, NEW_RECORD, PvpApi, duelExpired, loadPlan, randomPlan, randomSalt, replayDuel, savePlan } from "./pvp";
 
 const KEY = "glimmo-demo-v2";
 const ME = "you";
@@ -347,7 +347,8 @@ export class DemoBackend implements Backend, PvpApi {
   private async tickGhosts() {
     this.s.duels ??= [];
     const t = now();
-    const ds = this.s.duels;
+    // вызовы соседей живут сутки, как в программе; вместо старых появятся новые
+    const ds = this.s.duels.filter((d) => d.mySide !== null || !duelExpired(d, t));
     // всегда пара открытых вызовов от соседей
     const open = ds.filter((d) => d.state === 0 && d.mySide === null).length;
     for (let i = open; i < 2 && this.s.npcs?.length; i++) {

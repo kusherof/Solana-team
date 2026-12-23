@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useAnchorWallet } from "@solana/wallet-adapter-react";
+import { useAnchorWallet, useWallet } from "@solana/wallet-adapter-react";
 import { WalletMultiButton } from "@solana/wallet-adapter-react-ui";
 import PetSvg from "./components/PetSvg";
 import Particles, { Kind, ParticlesHandle } from "./components/Particles";
@@ -155,6 +155,7 @@ function getMode(): Mode {
 
 export default function App() {
   const wallet = useAnchorWallet();
+  const { signMessage } = useWallet();
   const [mode, setMode] = useState<Mode>(getMode);
   const [state, setState] = useState<GameState | null>(null);
   const [loadErr, setLoadErr] = useState<string | null>(null);
@@ -195,8 +196,8 @@ export default function App() {
   const demo = useMemo(() => new DemoBackend(), []);
   const backend: Backend | null = useMemo(() => {
     if (mode === "demo") return demo;
-    return wallet && !DEMO_ONLY ? new ChainBackend(wallet) : null;
-  }, [mode, wallet, demo]);
+    return wallet && !DEMO_ONLY ? new ChainBackend(wallet, signMessage) : null;
+  }, [mode, wallet, signMessage, demo]);
 
   // Друзья и чат: в демо — боты, в devnet — программа glimmo_social
   const demoSocial = useMemo(() => new DemoSocial(), []);
@@ -1087,6 +1088,7 @@ export default function App() {
                         </div>
                       </>
                     )}
+                    {pet.luckyUntil !== undefined && <EggLuck ready={t >= pet.hatchAt} left={pet.luckyUntil - t} />}
                   </div>
                 )}
                 {busy && (
@@ -1155,7 +1157,7 @@ export default function App() {
       {modal === "adopt" && params && (
         <NameModal
           title="Новое яйцо"
-          text={`Яйцо стоит ${params.eggPrice / 1e9} SOL и приходит в кошелёк как NFT стандарта Token-2022. Гены определятся при вылуплении через ${fmtDuration(params.hatchSeconds)} — заранее их не узнать.`}
+          text={`Яйцо стоит ${params.eggPrice / 1e9} SOL и приходит в кошелёк как NFT стандарта Token-2022. Гены определятся при вылуплении через ${fmtDuration(params.hatchSeconds)} — заранее их не узнать.${mode === "chain" ? " Не уходите далеко: сияющим ✦ питомец может стать, только если вылупить его сразу, как яйцо будет готово." : ""}`}
           cta="🥚 Купить яйцо"
           onClose={() => setModal(null)}
           onSubmit={(name) => {
@@ -1666,13 +1668,23 @@ function BreedModal({ pets, first, params, food, onClose, onSubmit }: { pets: Pe
   );
 }
 
+/** Сколько ещё яйцо может вылупиться сияющим: сеть помнит нужный хеш всего пару минут. */
+function EggLuck({ ready, left }: { ready: boolean; left: number }) {
+  if (left <= 0) return <p className="hint">Шанс на сияние ✦ прошёл: яйцо ждало слишком долго. Питомец всё равно вылупится, просто без сияния.</p>;
+  return (
+    <p className={`hint ${ready ? "warn" : ""}`}>
+      {ready ? `Вылупите сейчас! Шанс на сияние ✦ есть ещё ${fmtDuration(left)}` : `Не закрывайте игру: шанс на сияние ✦ пропадёт через ${fmtDuration(left)}`}
+    </p>
+  );
+}
+
 function HelpModal({ onClose }: { onClose: () => void }) {
   return (
     <Modal onClose={onClose} wide label="Как играть">
       <h2>Как играть</h2>
       <ol className="help">
         <li>
-          <b>Яйцо → малыш → подросток → взрослый.</b> Купите яйцо (NFT Token-2022), дождитесь вылупления. Гены выпадают в момент вылупления, поэтому «перебросить» редкого питомца нельзя.
+          <b>Яйцо → малыш → подросток → взрослый.</b> Купите яйцо (NFT Token-2022), дождитесь вылупления. Гены выпадают в момент вылупления, поэтому «перебросить» редкого питомца нельзя. В devnet вылупляйте сразу: через пару минут после покупки шанс на сияние ✦ пропадает.
         </li>
         <li>
           <b>Кормите и играйте.</b> Сытость и настроение падают со временем. Весёлый питомец получает больше опыта (множитель до ×1,5).

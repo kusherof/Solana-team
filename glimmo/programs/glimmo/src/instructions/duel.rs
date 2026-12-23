@@ -9,6 +9,7 @@
 //! 4. `claim_timeout` — если кто-то не раскрылся вовремя, банк получает тот,
 //!    кто раскрылся (если никто — ставки возвращаются).
 //! 5. `cancel_duel` — вызов, который никто не принял, можно отменить.
+//!    Через сутки (`OPEN_DUEL_SECONDS`) принять его уже нельзя.
 //!
 //! Хеш привязан к кошельку, поэтому чужой план нельзя скопировать, а случайность
 //! боя берётся из обеих солей, и ни один игрок не может подкрутить её один.
@@ -180,9 +181,18 @@ pub struct JoinDuel<'info> {
     pub system_program: Program<'info, System>,
 }
 
+/// Истёк ли открытый вызов.
+pub fn duel_expired(created_at: i64, now: i64) -> bool {
+    now.saturating_sub(created_at) > OPEN_DUEL_SECONDS
+}
+
 pub fn join_duel(ctx: Context<JoinDuel>, commit: [u8; 32]) -> Result<()> {
     require!(ctx.accounts.pet.hatched, GlimmoError::StillEgg);
     let now = Clock::get()?.unix_timestamp;
+    require!(
+        !duel_expired(ctx.accounts.duel.created_at, now),
+        GlimmoError::DuelExpired
+    );
     let params = ctx.accounts.config.params;
     let pet_key = ctx.accounts.pet.key();
     init_fighter(&mut ctx.accounts.fighter, pet_key, ctx.bumps.fighter);
@@ -459,4 +469,17 @@ pub fn cancel_duel(ctx: Context<CancelDuel>) -> Result<()> {
         },
         &[seeds],
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_duel_expires_after_a_day() {
+        let t = 1_000_000;
+        assert!(!duel_expired(t, t));
+        assert!(!duel_expired(t, t + OPEN_DUEL_SECONDS));
+        assert!(duel_expired(t, t + OPEN_DUEL_SECONDS + 1));
+    }
 }

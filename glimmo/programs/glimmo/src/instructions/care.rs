@@ -7,7 +7,7 @@ use crate::constants::*;
 use crate::errors::GlimmoError;
 use crate::events::*;
 use crate::genes;
-use crate::nft::{dna_hex, update_nft_field, MetaField, DNA_PLACEHOLDER};
+use crate::nft::{art_uri, dna_hex, update_nft_field, MetaField, DNA_PLACEHOLDER};
 use crate::state::*;
 
 /// Начислить опыт (с множителем настроения и серии) и выпустить события.
@@ -89,6 +89,30 @@ pub struct Hatch<'info> {
     pub system_program: Program<'info, System>,
 }
 
+/// Поставить NFT картинку по ДНК.
+fn set_art<'info>(
+    owner: &Signer<'info>,
+    pet_mint: &UncheckedAccount<'info>,
+    config: &Account<'info, Config>,
+    token_program: &Program<'info, Token2022>,
+    system_program: &Program<'info, System>,
+    dna: &[u8; 32],
+) -> Result<()> {
+    let uri = art_uri(dna);
+    let len = uri.len(); // новая ссылка не длиннее старой, доплачивать не за что
+    update_nft_field(
+        &owner.to_account_info(),
+        &pet_mint.to_account_info(),
+        &config.to_account_info(),
+        &token_program.to_account_info(),
+        &system_program.to_account_info(),
+        config.bump,
+        MetaField::Uri,
+        uri,
+        len,
+    )
+}
+
 pub fn hatch(ctx: Context<Hatch>) -> Result<()> {
     let clock = Clock::get()?;
     let now = clock.unix_timestamp;
@@ -127,6 +151,15 @@ pub fn hatch(ctx: Context<Hatch>) -> Result<()> {
         MetaField::Key("dna".to_string()),
         dna_hex(&dna),
         DNA_PLACEHOLDER.len(),
+    )?;
+    // Вместо яйца в кошельке появляется картинка этого питомца
+    set_art(
+        &ctx.accounts.owner,
+        &ctx.accounts.pet_mint,
+        &ctx.accounts.config,
+        &ctx.accounts.token_2022_program,
+        &ctx.accounts.system_program,
+        &dna,
     )?;
 
     emit!(Hatched {
@@ -272,6 +305,18 @@ pub fn rename(ctx: Context<Rename>, name: String) -> Result<()> {
         name.clone(),
         old_len,
     )?;
+    // Питомцы, вылупившиеся до появления картинок, получают свою при переименовании
+    if ctx.accounts.pet.hatched {
+        let dna = ctx.accounts.pet.dna;
+        set_art(
+            &ctx.accounts.owner,
+            &ctx.accounts.pet_mint,
+            &ctx.accounts.config,
+            &ctx.accounts.token_2022_program,
+            &ctx.accounts.system_program,
+            &dna,
+        )?;
+    }
     ctx.accounts.pet.name = name.clone();
     emit!(Renamed {
         pet: ctx.accounts.pet.key(),

@@ -4,6 +4,10 @@
 import { Fighter, RoundResult, simulatePvp, winner as battleWinner, PVP_ROUNDS } from "./battle";
 import { Pet, TxResult } from "./model";
 
+/** Сколько живёт открытый вызов (OPEN_DUEL_SECONDS в программе). */
+export const OPEN_DUEL_SECONDS = 86_400;
+export const duelExpired = (d: { state: number; createdAt: number }, t: number) => d.state === 0 && t - d.createdAt > OPEN_DUEL_SECONDS;
+
 export type Stats = { element: number; maxHp: number; atk: number; def: number };
 export type DuelSide = { pet: string; owner: string; name: string; dna: number[]; level: number; form: number; hatched: boolean };
 export type DuelInfo = {
@@ -32,6 +36,8 @@ export type DuelInfo = {
 export type FighterRecord = { rating: number; wins: number; losses: number; draws: number };
 
 export interface PvpApi {
+  /** Умеет ли кошелёк восстановить план, которого нет в этом браузере. */
+  canRecover?: boolean;
   duels(): Promise<DuelInfo[]>;
   record(pet: string): Promise<FighterRecord>;
   createDuel(pet: Pet, stake: number, moves: number[]): Promise<TxResult>;
@@ -56,6 +62,22 @@ export async function sha256(...parts: ArrayLike<number>[]): Promise<number[]> {
 
 export const randomSalt = () => Array.from(crypto.getRandomValues(new Uint8Array(32)));
 export const commitOf = (moves: number[], salt: number[], owner: ArrayLike<number>) => sha256(moves, salt, owner);
+
+/**
+ * Соль плана из подписи кошелька. Подпись одного и того же текста всегда одинаковая,
+ * поэтому на другом устройстве соль получится та же, и план не потеряется.
+ */
+export const planSalt = (key: number[], duel: ArrayLike<number>) => sha256(key, duel);
+
+/** Найти ходы, зная соль: планов всего 3^8 = 6561, перебираем и сверяем с хешем из сети. */
+export async function recoverPlan(commit: ArrayLike<number>, salt: number[], owner: ArrayLike<number>): Promise<SavedPlan | null> {
+  const want = Array.from(commit).join();
+  for (let n = 0; n < 3 ** PVP_ROUNDS; n++) {
+    const moves = Array.from({ length: PVP_ROUNDS }, (_, i) => Math.floor(n / 3 ** i) % 3);
+    if ((await commitOf(moves, salt, owner)).join() === want) return { moves, salt };
+  }
+  return null;
+}
 
 type SavedPlan = { moves: number[]; salt: number[] };
 const planKey = (duel: string, owner: string) => `glimmo-plan-${duel}-${owner}`;

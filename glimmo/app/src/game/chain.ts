@@ -19,8 +19,8 @@ import {
 } from "@solana/spl-token";
 import idl from "../idl/glimmo.json";
 import type { Glimmo } from "../idl/glimmo";
-import { Backend, GameState, MIN_SATIETY_TO_PLAY, PLAY_MOOD, PLAY_SATIETY_COST, PLAY_XP, Params, Pet, TxResult, addXp, now, setClockOffset, touchCare, withDecay } from "./model";
-import { DuelInfo, DuelSide, FighterRecord, NEW_RECORD, PvpApi, commitOf, loadPlan, randomSalt, savePlan } from "./pvp";
+import { Backend, GameState, MIN_SATIETY_TO_PLAY, luckyUntil, PLAY_MOOD, PLAY_SATIETY_COST, PLAY_XP, Params, Pet, TxResult, addXp, now, setClockOffset, touchCare, withDecay } from "./model";
+import { DuelInfo, DuelSide, FighterRecord, NEW_RECORD, PvpApi, commitOf, loadPlan, planSalt, randomSalt, recoverPlan, savePlan, sha256 } from "./pvp";
 
 export const RPC_URL: string = import.meta.env.VITE_RPC_URL || "https://api.devnet.solana.com";
 export const PROGRAM_ID = new PublicKey((idl as any).address);
@@ -112,7 +112,8 @@ export class ChainBackend implements Backend, PvpApi {
   private params: Params | null = null;
   private pendKey: string;
 
-  constructor(wallet: AnchorWallet) {
+  /** signMessage — бесплатная подпись текста. Есть не у всех кошельков, без неё план хранится только в браузере. */
+  constructor(wallet: AnchorWallet, private signMessage?: (m: Uint8Array) => Promise<Uint8Array>) {
     this.conn = new Connection(RPC_URL, "confirmed");
     const provider = new AnchorProvider(this.conn, wallet, { commitment: "confirmed" });
     this.program = new Program<Glimmo>(idl as any, provider);
@@ -213,8 +214,10 @@ export class ChainBackend implements Backend, PvpApi {
     this.params = params;
 
     // Сверяем часы с блокчейном, чтобы кнопки не загорались раньше времени
+    let slot = 0;
     try {
-      const bt = await this.conn.getBlockTime(await this.conn.getSlot());
+      slot = await this.conn.getSlot();
+      const bt = await this.conn.getBlockTime(slot);
       if (bt) setClockOffset(bt - Math.floor(Date.now() / 1000));
     } catch {
       /* не страшно */
@@ -230,7 +233,11 @@ export class ChainBackend implements Backend, PvpApi {
     const keys = held.map(({ info }) => petPda(new PublicKey(info.mint)));
     const accs = keys.length ? await this.program.account.pet.fetchMultiple(keys) : [];
     const pets = accs
-      .map((a, i) => (a ? toPet(keys[i], a, held[i].acc) : null))
+      .map((a, i) => {
+        if (!a) return null;
+        const p = toPet(keys[i], a, held[i].acc);
+        return slot && !p.hatched ? { ...p, luckyUntil: luckyUntil(a.seedSlot.toNumber(), p.bornAt, slot, now()) } : p;
+      })
       .filter(Boolean)
       .sort((a, b) => a!.id - b!.id) as Pet[];
 
@@ -336,7 +343,8 @@ export class ChainBackend implements Backend, PvpApi {
           petMint: new PublicKey(pet.mint),
           slotHashes: SYSVAR_SLOT_HASHES_PUBKEY,
           token2022Program: TOKEN_2022_PROGRAM_ID,
-        }))
+        })
+        .preInstructions([ComputeBudgetProgram.setComputeUnitLimit({ units: 300_000 })]))
     );
   }
 
@@ -379,7 +387,8 @@ export class ChainBackend implements Backend, PvpApi {
           ...this.petAccs(pet),
           petMint: new PublicKey(pet.mint),
           token2022Program: TOKEN_2022_PROGRAM_ID,
-        }))
+        })
+        .preInstructions([ComputeBudgetProgram.setComputeUnitLimit({ units: 300_000 })]))
     );
   }
 
@@ -468,14 +477,49 @@ export class ChainBackend implements Backend, PvpApi {
     return f ? { rating: f.rating, wins: f.wins, losses: f.losses, draws: f.draws } : NEW_RECORD;
   }
 
+  get canRecover() {
+    return !!this.signMessage;
+  }
+  /**
+   * Ключ планов из подписи кошелька. Окно Phantom открывается один раз на браузер, дальше ключ берётся из памяти.
+   * null — кошелёк не умеет подписывать текст или игрок отказался.
+   */
+  private async planKey(): Promise<number[] | null> {
+    const addr = this.owner.toBase58();
+    const store = `glimmo-plan-key-${addr}`;
+    try {
+      const v = JSON.parse(localStorage.getItem(store) ?? "null");
+      if (Array.isArray(v) && v.length === 32) return v;
+    } catch {
+      /* пусто */
+    }
+    if (!this.signMessage) return null;
+    try {
+      const text = `Glimmo: ключ для планов дуэлей\n\nКошелёк: ${addr}\n\nБесплатно, это не транзакция. С этой подписью план боя можно восстановить на другом устройстве. Подписывайте этот текст только в игре Glimmo.`;
+      const key = await sha256(await this.signMessage(new TextEncoder().encode(text)));
+      try {
+        localStorage.setItem(store, JSON.stringify(key));
+      } catch {
+        /* пусто */
+      }
+      return key;
+    } catch {
+      return null;
+    }
+  }
+  private async newSalt(duel: PublicKey) {
+    const key = await this.planKey();
+    return { salt: key ? await planSalt(key, duel.toBytes()) : randomSalt(), note: key ? undefined : "план хранится только в этом браузере, не очищайте его" };
+  }
+
   async createDuel(pet: Pet, stake: number, moves: number[]): Promise<TxResult> {
     const id = Date.now();
     const duel = duelPda(this.owner, id);
-    const salt = randomSalt();
+    const { salt, note } = await this.newSalt(duel);
     savePlan(duel.toBase58(), this.owner.toBase58(), { moves, salt });
     const commit = await commitOf(moves, salt, this.owner.toBytes());
     const pa = this.petAccs(pet);
-    return this.run(() =>
+    const r = await this.run(() =>
       this.send(this.program.methods
         .createDuel(new BN(id), new BN(stake), commit, new BN(REVEAL_SECONDS))
         .accountsPartial({
@@ -491,15 +535,16 @@ export class ChainBackend implements Backend, PvpApi {
           tokenProgram: TOKEN_PROGRAM_ID,
         }))
     );
+    return { ...r, message: note };
   }
 
   async joinDuel(d: DuelInfo, pet: Pet, moves: number[]): Promise<TxResult> {
     const duel = new PublicKey(d.key);
-    const salt = randomSalt();
+    const { salt, note } = await this.newSalt(duel);
     savePlan(d.key, this.owner.toBase58(), { moves, salt });
     const commit = await commitOf(moves, salt, this.owner.toBytes());
     const pa = this.petAccs(pet);
-    return this.run(() =>
+    const r = await this.run(() =>
       this.send(this.program.methods
         .joinDuel(commit)
         .accountsPartial({
@@ -515,6 +560,7 @@ export class ChainBackend implements Backend, PvpApi {
           tokenProgram: TOKEN_PROGRAM_ID,
         }))
     );
+    return { ...r, message: note };
   }
 
   private settleAccs(d: DuelInfo) {
@@ -534,9 +580,21 @@ export class ChainBackend implements Backend, PvpApi {
   }
 
   async revealDuel(d: DuelInfo): Promise<TxResult> {
-    const plan = loadPlan(d.key, this.owner.toBase58());
-    if (!plan) throw new Error("План этой дуэли сохранён в другом браузере");
-    return this.run(() => this.program.methods.revealMoves(plan.moves, plan.salt).accountsPartial(this.settleAccs(d)).rpc());
+    const me = this.owner.toBase58();
+    let plan = loadPlan(d.key, me);
+    if (!plan) {
+      const key = await this.planKey();
+      if (!key) throw new Error("План этой дуэли сохранён в другом браузере, а подпись для восстановления не получена");
+      const duel = new PublicKey(d.key);
+      const acc = await this.program.account.duel.fetch(duel).catch((e) => {
+        throw humanError(e);
+      });
+      plan = await recoverPlan((d.mySide === 0 ? acc.commitA : acc.commitB) as number[], await planSalt(key, duel.toBytes()), this.owner.toBytes());
+      if (!plan) throw new Error("План не восстановился: дуэль создана без подписи, откройте её в том же браузере");
+      savePlan(d.key, me, plan);
+    }
+    const { moves, salt } = plan;
+    return this.run(() => this.program.methods.revealMoves(moves, salt).accountsPartial(this.settleAccs(d)).rpc());
   }
 
   claimDuel(d: DuelInfo): Promise<TxResult> {

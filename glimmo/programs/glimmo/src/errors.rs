@@ -64,4 +64,6 @@ pub enum GlimmoError {
     RevealClosed,
     #[msg("Время на раскрытие ещё не вышло")]
     RevealOpen,
+    #[msg("Вызов истёк: его уже нельзя принять, автор может вернуть ставку")]
+    DuelExpired,
 }
