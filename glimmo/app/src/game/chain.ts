@@ -8,6 +8,7 @@ import {
   PublicKey,
   SYSVAR_CLOCK_PUBKEY,
   SYSVAR_SLOT_HASHES_PUBKEY,
+  SystemProgram,
   Transaction,
   TransactionInstruction,
   TransactionMessage,
@@ -22,6 +23,7 @@ import idl from "../idl/glimmo.json";
 import type { Glimmo } from "../idl/glimmo";
 import { Backend, GameState, MIN_SATIETY_TO_PLAY, luckyUntil, PLAY_MOOD, PLAY_SATIETY_COST, PLAY_XP, Params, Pet, TxResult, addXp, now, setClockOffset, touchCare, withDecay } from "./model";
 import { connection } from "./rpc";
+import { giftAddress, giftIxs } from "./gift";
 import { DuelInfo, DuelSide, FighterRecord, NEW_RECORD, PvpApi, commitOf, loadPlan, planSalt, randomSalt, recoverPlan, savePlan, sha256 } from "./pvp";
 
 export const PROGRAM_ID = new PublicKey((idl as any).address);
@@ -175,16 +177,28 @@ export class ChainBackend implements Backend, PvpApi {
     };
   }
   /** Платное действие: одна подпись вместе со всем, что накопилось бесплатно. */
-  private async send(b: { transaction: () => Promise<Transaction> }): Promise<string> {
+  private async send(b: { transaction: () => Promise<Transaction> }, note?: TransactionInstruction): Promise<string> {
     const { ixs, done } = await this.flushIxs();
     const tx = new Transaction();
     if (ixs.length) tx.add(ComputeBudgetProgram.setComputeUnitLimit({ units: 300_000 + ixs.length * 100_000 }));
     const main = await b.transaction();
     const own = main.instructions.filter((i) => !(ixs.length && i.programId.equals(ComputeBudgetProgram.programId)));
     tx.add(...ixs, ...own);
+    // сообщение другу необязательное: если вместе с ним транзакция не помещается, отправляем без него
+    if (note && this.fits(new Transaction().add(...tx.instructions, note))) tx.add(note);
     const sig = await this.program.provider.sendAndConfirm!(tx);
     done();
     return sig;
+  }
+
+  private fits(tx: Transaction): boolean {
+    tx.feePayer = this.owner;
+    tx.recentBlockhash = PublicKey.default.toBase58();
+    try {
+      return tx.serialize({ requireAllSignatures: false, verifySignatures: false }).length <= 1232;
+    } catch {
+      return false;
+    }
   }
 
   private async run(f: () => Promise<string>): Promise<TxResult> {
@@ -450,6 +464,17 @@ export class ChainBackend implements Backend, PvpApi {
         throw humanError(e);
       }
     }
+  }
+
+  /** Подарок: NFT переходит в кошелёк друга, вместе с ним уходит и право ухаживать за питомцем. */
+  async gift(pet: Pet, to: string, note?: TransactionInstruction): Promise<TxResult> {
+    const dest = giftAddress(to, this.owner);
+    return this.run(async () => {
+      const acc = await this.conn.getAccountInfo(dest);
+      if (acc && !acc.owner.equals(SystemProgram.programId)) throw new Error("Это адрес программы или токена, а не кошелька");
+      const ixs = giftIxs(new PublicKey(pet.mint), this.owner, dest, this.petAccs(pet).petToken);
+      return this.send({ transaction: async () => new Transaction().add(...ixs) }, note);
+    });
   }
 
   // ---------- PvP ----------

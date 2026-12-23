@@ -319,6 +319,15 @@ export class DemoBackend implements Backend, PvpApi {
     return { sig, newPetKey: child.key, message: `−${cost} FOOD, гены смешаются при вылуплении` };
   }
 
+  async gift(pet: Pet, _to: string): Promise<TxResult> {
+    const p = this.fresh(pet);
+    if (!p.hatched) throw new Error("Подарить можно питомца, который уже вылупился");
+    const sig = await this.tx();
+    this.s.pets = this.s.pets.filter((x) => x.key !== p.key);
+    this.save();
+    return { sig };
+  }
+
   // ---------- PvP с «призраками» ----------
   private side(p: Pet, owner: string): DuelSide {
     return { pet: p.key, owner, name: p.name, dna: [...p.dna], level: p.level, form: p.form, hatched: p.hatched };

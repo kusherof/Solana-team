@@ -18,6 +18,10 @@ type Props = {
   onTeam: (pet: Pet, owner: string) => void;
   onView: (pet: Pet) => void;
   onDemo: () => void;
+  /** открыть окно подарка для этого друга */
+  onGift: (addr: string) => void;
+  /** меняется после подарка: питомцев друзей нужно прочитать заново */
+  gifts: number;
   /** обновление списка друзей (бейдж в меню, напарники для 2 на 2) */
   onFriends: (f: Friend[]) => void;
 };
@@ -25,7 +29,7 @@ type Props = {
 const fmtTime = (ts: number) => new Date(ts * 1000).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
 const QUICK = ["👋 Привет!", "Сыграем 2 на 2?", "Покажи своих Глиммов", "Вызываю на дуэль ⚔️"];
 
-export default function Friends({ api, missing, params, busy, act, onTeam, onView, onDemo, onFriends }: Props) {
+export default function Friends({ api, missing, params, busy, act, onTeam, onView, onDemo, onGift, gifts, onFriends }: Props) {
   const [name, setName] = useState<string | null>(null);
   const [draftName, setDraftName] = useState("");
   const [players, setPlayers] = useState<Player[]>([]);
@@ -77,6 +81,7 @@ export default function Friends({ api, missing, params, busy, act, onTeam, onVie
   useEffect(() => {
     list.current?.scrollTo({ top: list.current.scrollHeight, behavior: "smooth" });
   }, [msgs.length, chat]);
+  useEffect(() => setPets({}), [gifts]);
   // питомцы друзей: аватарки и напарники для 2 на 2
   useEffect(() => {
     if (!api) return;
@@ -241,6 +246,9 @@ export default function Friends({ api, missing, params, busy, act, onTeam, onVie
                   <b>{cur.name}</b>
                   <small className="muted">{chain ? shortAddr(cur.addr) : "друг"}</small>
                 </div>
+                <button className="btn btn-ghost small" disabled={busy} onClick={() => onGift(cur.addr)}>
+                  🎁 Подарить
+                </button>
               </div>
               {(pets[cur.addr]?.length ?? 0) > 0 && (
                 <div className="chat-pets">
