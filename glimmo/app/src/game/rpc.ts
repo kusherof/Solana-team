@@ -39,8 +39,12 @@ export const OWN_RPC = readOwn();
 const BASE_RPC: string = import.meta.env.VITE_RPC_URL || PUBLIC_RPC;
 export const RPC_URL: string = OWN_RPC ?? BASE_RPC;
 
-type Host = { url: string; gap: number; next: number; rest: number; fails: number };
-const host = (url: string, gap: number): Host => ({ url, gap, next: 0, rest: 0, fails: 0 });
+/** Отдых считаем отдельно для простых запросов и для тяжёлых списков: отказ в списке не должен задерживать саму игру. */
+type Calm = { rest: number; fails: number };
+type Host = { url: string; gap: number; next: number; light: Calm; heavy: Calm };
+type Kind = "light" | "heavy";
+const host = (url: string, gap: number): Host => ({ url, gap, next: 0, light: { rest: 0, fails: 0 }, heavy: { rest: 0, fails: 0 } });
+const HEAVY = /"method"\s*:\s*"(getProgramAccounts|getTokenAccountsByOwner)"/;
 const main = host(RPC_URL, 110);
 /** По порядку предпочтения. Транзакции уходят только на первый. */
 const hosts: Host[] = [main];
@@ -48,7 +52,7 @@ if (OWN_RPC) hosts.push(host(BASE_RPC, 110));
 if (BASE_RPC === PUBLIC_RPC) hosts.push(host(SPARE_RPC, 230));
 
 /** Первый сервер, который сейчас не отдыхает, а если отдыхают все, то тот, что освободится раньше. */
-const pickHost = () => hosts.find((h) => h.rest <= Date.now()) ?? hosts.reduce((a, b) => (b.rest < a.rest ? b : a));
+const pickHost = (k: Kind) => hosts.find((h) => h[k].rest <= Date.now()) ?? hosts.reduce((a, b) => (b[k].rest < a[k].rest ? b : a));
 
 export type ServerCheck = { name: string; ok: boolean; note: string };
 /** Прямой вопрос серверу мимо очереди: отвечает ли он этому браузеру и тестовая ли это сеть. */
@@ -96,22 +100,23 @@ async function slot<T>(f: () => Promise<T>): Promise<T> {
 }
 
 /** Ждём своей очереди на этом сервере, чтобы не выйти за его предел. */
-async function turn(h: Host) {
-  const at = Math.max(Date.now(), h.next, h.rest);
+async function turn(h: Host, k: Kind) {
+  const at = Math.max(Date.now(), h.next, h[k].rest);
   h.next = at + h.gap;
   if (at > Date.now()) await sleep(at - Date.now());
 }
 /** Сервер отказал: даём ему отдохнуть, с каждым разом дольше. */
-function tired(h: Host, after: string | null) {
+function tired(h: Calm, after: string | null) {
   const asked = Number(after) * 1000;
   h.fails++;
   h.rest = Date.now() + (asked > 0 ? Math.min(asked, 20_000) : Math.min(12_000, 1000 * 2 ** (h.fails - 1)));
 }
 
 async function once(h: Host, body: string, read: boolean, init?: RequestInit): Promise<Response> {
-  await turn(h);
+  const k: Kind = HEAVY.test(body) ? "heavy" : "light";
+  await turn(h, k);
   const stop = new AbortController();
-  const other = hosts.some((x) => x !== h && x.rest <= Date.now());
+  const other = hosts.some((x) => x !== h && x[k].rest <= Date.now());
   const t = read ? setTimeout(() => stop.abort(), other ? IMPATIENT : TIMEOUT) : undefined;
   try {
     const r = await fetch(h.url, { ...init, body, signal: read ? stop.signal : undefined });
@@ -129,12 +134,13 @@ async function ask(body: string, read: boolean, init?: RequestInit): Promise<Res
   let last: Response | null = null;
   let err: unknown;
   let cuts = 0;
+  const k: Kind = HEAVY.test(body) ? "heavy" : "light";
   for (let i = 0; i < TRIES; i++) {
-    const h = read ? pickHost() : main;
+    const h = read ? pickHost(k) : main;
     try {
       const r = await once(h, body, read, init);
       if (r.ok && !(read && refused(await r.clone().text()))) {
-        h.fails = 0;
+        h[k].fails = 0;
         return r;
       }
       if (!read && r.status !== 429) return r;
@@ -142,12 +148,12 @@ async function ask(body: string, read: boolean, init?: RequestInit): Promise<Res
       // Остальное у главного сервера — ошибка самого запроса, а у запасного он мог просто не уметь ответить
       if (h === main && !OWN_RPC && !r.ok && r.status !== 429 && r.status !== 403 && r.status < 500) return r;
       if (h === main || !last) last = r;
-      tired(h, r.headers.get("retry-after"));
+      tired(h[k], r.headers.get("retry-after"));
     } catch (e) {
       // отказ по лимиту иногда приходит без разрешения для браузера и выглядит как обрыв связи
       err = e;
       if (!read) throw e;
-      tired(h, null);
+      tired(h[k], null);
       if (++cuts >= 4) break;
     }
   }

@@ -207,16 +207,18 @@ export default function App() {
     return wallet && !DEMO_ONLY ? new ChainSocial(wallet) : null;
   }, [mode, wallet, demoSocial]);
   const [socialMissing, setSocialMissing] = useState(false);
+  const ready = !!state;
   useEffect(() => {
     setSocialMissing(false);
+    if (!ready) return; // сначала сама игра, потом друзья
     if (social instanceof ChainSocial) social.ready().then((ok) => setSocialMissing(!ok)).catch(() => {});
-  }, [social]);
+  }, [social, ready]);
   const [friendList, setFriendList] = useState<Friend[]>([]);
   const [allies, setAllies] = useState<Ally[]>([]);
   const [teamMate, setTeamMate] = useState<string | null>(null);
   // Напарники для боя 2 на 2: питомцы друзей
   useEffect(() => {
-    if (!social || socialMissing || (view !== "arena" && view !== "home")) return;
+    if (!social || !ready || socialMissing || (view !== "arena" && view !== "home")) return;
     let stop = false;
     social
       .friends()
@@ -235,7 +237,7 @@ export default function App() {
     return () => {
       stop = true;
     };
-  }, [social, socialMissing, view]);
+  }, [social, ready, socialMissing, view]);
 
   // Игровой слой (кристаллы, задания, гардероб) — свой для режима и кошелька
   const exKey = `glimmo-extras-${mode}-${mode === "chain" ? wallet?.publicKey.toBase58() ?? "none" : "demo"}`;
@@ -1733,6 +1735,12 @@ function Connecting({ onDemo }: { onDemo: () => void }) {
             Играть в демо
           </button>
         </div>
+      )}
+      {slow && (
+        <>
+          <ServerStatus />
+          <OwnServer />
+        </>
       )}
     </div>
   );
